@@ -1,0 +1,195 @@
+export type ProcessType =
+  | 'heating'
+  | 'cooling'
+  | 'mixing'
+  | 'angular'
+  | 'steam'
+  | 'adiabatic_humidification'
+  | 'adiabatic_dehumidification'
+  | 'custom';
+
+export type PointInputMode = 'rh' | 'd' | 'I';
+export type FlowMode = 'volumetric' | 'mass';
+export type ChartProjection = 'ramzin' | 'rectangular';
+
+export interface PointLink {
+  processId: string;
+  which: 'start' | 'end';
+  inheritFlow: boolean;
+}
+
+export interface PointInput {
+  mode: PointInputMode;
+  t: number;
+  phi: number;
+  d: number;
+  I: number;
+  flowMode: FlowMode;
+  flowValue: number;
+  link?: PointLink | null;
+}
+
+export interface CustomEndPointInput {
+  mode: PointInputMode;
+  t: number;
+  phi: number;
+  d: number;
+  I: number;
+}
+
+export interface ProcessConfig {
+  id: string;
+  type: ProcessType;
+  name: string;
+  color: string;
+  visible: boolean;
+  start: PointInput;
+
+  // Mixing second stream
+  flow2?: PointInput;
+
+  // Heating / Cooling
+  heatingEndMode?: 'temp' | 'power';
+  coolingEndMode?: 'temp' | 'power';
+  endTemp?: number;
+  endPower?: number;
+  coilTemp?: number; // t_x, °C
+
+  // Angular coefficient
+  heatQ?: number; // кВт
+  moistureW?: number; // кг/ч
+  angularLengthMode?: 'none' | 'temp';
+
+  // Steam / Adiabatic humidification / Adiabatic dehumidification
+  steamEndMode?: 'rh' | 'd' | 'W';
+  adiabaticHumEndMode?: 'temp' | 'rh' | 'd' | 'W';
+  adiabaticDehumEndMode?: 'rh' | 'd' | 'W';
+  endPhi?: number;
+  endD?: number;
+  endW?: number;
+  steamTemp?: number; // °C (default 100°C saturated steam)
+
+  // Custom
+  customEnd?: CustomEndPointInput;
+}
+
+export interface AirState {
+  t: number;       // °C, dry bulb
+  t_wb: number;    // °C, wet bulb
+  t_dp: number;    // °C, dew point
+  phi: number;     // %, relative humidity
+  d: number;       // g/kg dry air, humidity ratio
+  I: number;       // kJ/kg dry air, specific enthalpy
+  rho: number;     // kg/m³, air density
+  p_v: number;     // Pa, partial vapor pressure
+  p_s: number;     // Pa, saturation vapor pressure
+  L: number;       // m³/h, volumetric flow
+  G: number;       // kg/h, mass flow
+  saturated?: boolean;
+}
+
+export interface EvaluatedProcess {
+  config: ProcessConfig;
+  startNum: number;
+  flow2Num?: number;
+  endNum: number;
+  startState: AirState;
+  flow2State?: AirState;
+  endState: AirState;
+  Q: number | null;       // kW
+  W: number | null;       // kg/h
+  epsilon: number | null; // kJ/kg
+  coilTemp?: number;      // °C
+  error?: string;
+  warnings: string[];
+}
+
+export interface ChartSettings {
+  pressure: number;       // Pa (default 101325)
+  cpDry: number;          // kJ/(kg·K) (default 1.006)
+  projection: ChartProjection;
+  showPointNumbers: boolean;
+  showWetBulbLines: boolean;
+  darkMode: boolean;
+  dMin: number;
+  dMax: number;
+  tMin: number;
+  tMax: number;
+}
+
+export const DEFAULT_SETTINGS: ChartSettings = {
+  pressure: 101325,
+  cpDry: 1.006,
+  projection: 'ramzin',
+  showPointNumbers: true,
+  showWetBulbLines: false,
+  darkMode: false,
+  dMin: 0,
+  dMax: 28,
+  tMin: -30,
+  tMax: 60,
+};
+
+export const PROCESS_META: Record<
+  ProcessType,
+  {
+    label: string;
+    shortLabel: string;
+    defaultColor: string;
+    description: string;
+  }
+> = {
+  heating: {
+    label: 'Нагрев',
+    shortLabel: 'Нагрев',
+    defaultColor: '#e53935',
+    description: 'Увеличение температуры при постоянном влагосодержании (d = const).',
+  },
+  cooling: {
+    label: 'Охлаждение',
+    shortLabel: 'Охлаждение',
+    defaultColor: '#1e88e5',
+    description:
+      'Снижение температуры в поверхностном воздухоохладителе с учётом температуры его поверхности tх (сухое охлаждение или охлаждение с осушением).',
+  },
+  mixing: {
+    label: 'Смешение',
+    shortLabel: 'Смешение',
+    defaultColor: '#8e24aa',
+    description: 'Адиабатное смешение двух потоков воздуха по балансу массы, влаги и энтальпии.',
+  },
+  angular: {
+    label: 'Угловой коэффициент',
+    shortLabel: 'Луч ε',
+    defaultColor: '#f59e0b',
+    description:
+      'Процесс с заданными тепло- и влаговыделениями (Q, W), направление луча ε = 3600·Q / W.',
+  },
+  steam: {
+    label: 'Увлажнение паром',
+    shortLabel: 'Пар',
+    defaultColor: '#10b981',
+    description:
+      'Изотермическое увлажнение насыщенным водяным паром (незначительный рост температуры за счёт энтальпии пара).',
+  },
+  adiabatic_humidification: {
+    label: 'Адиабатное увлажнение',
+    shortLabel: 'Адиаб. увл.',
+    defaultColor: '#0284c7',
+    description:
+      'Испарительное охлаждение и увлажнение в оросительной камере или сотовом увлажнителе (tвт ≈ const, I ≈ const).',
+  },
+  adiabatic_dehumidification: {
+    label: 'Адиабатное осушение',
+    shortLabel: 'Адиаб. осуш.',
+    defaultColor: '#b45309',
+    description:
+      'Адсорбционное осушение с ростом температуры воздуха при почти постоянной энтальпии (tвт ≈ const).',
+  },
+  custom: {
+    label: 'Пользовательский',
+    shortLabel: 'Польз.',
+    defaultColor: '#475569',
+    description: 'Произвольный процесс между двумя заданными состояниями воздуха.',
+  },
+};

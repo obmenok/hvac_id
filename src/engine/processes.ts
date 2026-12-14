@@ -1,0 +1,482 @@
+import {
+  CW_LIQ,
+  CP_VAP,
+  R_0,
+  buildStateFromTD,
+  buildStateFromTI,
+  buildStateFromTPhi,
+  enthalpyFromTD,
+  humidityRatioFromPv,
+  saturationHumidityRatio,
+  saturationTempFromEnthalpy,
+  saturationVaporPressure,
+  solveDOnRayAtTemp,
+  solveTempOnRayAtPhi,
+  tempFromID,
+} from './psychrometrics';
+import type {
+  AirState,
+  ChartSettings,
+  CustomEndPointInput,
+  EvaluatedProcess,
+  PointInput,
+  ProcessConfig,
+} from './types';
+
+function resolveRawPoint(
+  input: PointInput,
+  settings: ChartSettings,
+  evaluatedMap: Map<string, EvaluatedProcess>
+): { state: AirState; linkedPointNum?: number; warning?: string } {
+  if (input.link) {
+    const target = evaluatedMap.get(input.link.processId);
+    if (target) {
+      const refState = input.link.which === 'start' ? target.startState : target.endState;
+      const refNum = input.link.which === 'start' ? target.startNum : target.endNum;
+      if (input.link.inheritFlow) {
+        return { state: { ...refState }, linkedPointNum: refNum };
+      }
+      // Keep linked air state (t, d), override air flow
+      const overridden = buildStateFromTD(
+        refState.t,
+        refState.d,
+        settings,
+        input.flowMode,
+        Math.max(1e-6, input.flowValue)
+      );
+      return { state: overridden, linkedPointNum: refNum };
+    }
+    return {
+      state: buildStateFromTPhi(
+        input.t,
+        input.phi,
+        settings,
+        input.flowMode,
+        Math.max(1e-6, input.flowValue)
+      ),
+      warning: 'Связанный процесс не найден — использованы ручные параметры точки.',
+    };
+  }
+
+  const flowVal = Math.max(1e-6, input.flowValue);
+  if (input.mode === 'd') {
+    return { state: buildStateFromTD(input.t, input.d, settings, input.flowMode, flowVal) };
+  }
+  if (input.mode === 'I') {
+    return { state: buildStateFromTI(input.t, input.I, settings, input.flowMode, flowVal) };
+  }
+  return { state: buildStateFromTPhi(input.t, input.phi, settings, input.flowMode, flowVal) };
+}
+
+function resolveCustomEnd(
+  input: CustomEndPointInput,
+  massFlowG: number,
+  settings: ChartSettings
+): AirState {
+  if (input.mode === 'd') {
+    return buildStateFromTD(input.t, input.d, settings, 'mass', massFlowG);
+  }
+  if (input.mode === 'I') {
+    return buildStateFromTI(input.t, input.I, settings, 'mass', massFlowG);
+  }
+  return buildStateFromTPhi(input.t, input.phi, settings, 'mass', massFlowG);
+}
+
+export function evaluateProcesses(
+  processes: ProcessConfig[],
+  settings: ChartSettings
+): EvaluatedProcess[] {
+  const results: EvaluatedProcess[] = [];
+  const evaluatedMap = new Map<string, EvaluatedProcess>();
+  let nextPointNum = 1;
+
+  for (const cfg of processes) {
+    const warnings: string[] = [];
+    const startRes = resolveRawPoint(cfg.start, settings, evaluatedMap);
+    if (startRes.warning) warnings.push(startRes.warning);
+
+    const startState = startRes.state;
+    const startNum = startRes.linkedPointNum ?? nextPointNum++;
+    const G = startState.G;
+
+    let endState: AirState = { ...startState };
+    let flow2State: AirState | undefined;
+    let flow2Num: number | undefined;
+    let Q: number | null = null;
+    let W: number | null = null;
+    let epsilon: number | null = null;
+    let coilTemp: number | undefined;
+    let error: string | undefined;
+
+    try {
+      switch (cfg.type) {
+        case 'heating': {
+          const mode = cfg.heatingEndMode ?? 'temp';
+          let tEnd = cfg.endTemp ?? startState.t + 10;
+          if (mode === 'power') {
+            const qInput = cfg.endPower ?? 5;
+            const iEnd = startState.I + (3600 * qInput) / G;
+            tEnd = tempFromID(iEnd, startState.d, settings.cpDry);
+          }
+          if (tEnd < startState.t) {
+            warnings.push('Конечная температура ниже начальной для процесса нагрева.');
+          }
+          endState = buildStateFromTD(tEnd, startState.d, settings, 'mass', G);
+          Q = (G * (endState.I - startState.I)) / 3600;
+          W = null;
+          break;
+        }
+
+        case 'cooling': {
+          const mode = cfg.coolingEndMode ?? 'temp';
+          const tx = cfg.coilTemp ?? 6;
+          coilTemp = tx;
+          const dx = saturationHumidityRatio(tx, settings.pressure);
+          const Ix = enthalpyFromTD(tx, dx, settings.cpDry);
+          const hasCondensation = startState.d > dx + 1e-4;
+
+          if (mode === 'temp') {
+            const tEnd = cfg.endTemp ?? Math.max(tx + 2, startState.t - 10);
+            if (tEnd > startState.t) {
+              warnings.push('Конечная температура выше начальной для процесса охлаждения.');
+            }
+            if (!hasCondensation) {
+              // Dry sensible cooling (unless cooled below dew point)
+              endState = buildStateFromTD(tEnd, startState.d, settings, 'mass', G);
+              if (endState.saturated) {
+                warnings.push('Достигнута точка росы — выпадение конденсата на кривой насыщения.');
+              }
+            } else {
+              if (tEnd <= tx) {
+                warnings.push(
+                  `Конечная температура t = ${tEnd.toFixed(1)} °C ≤ tх = ${tx.toFixed(1)} °C — точка ограничена кривой насыщения.`
+                );
+                const dSat = saturationHumidityRatio(tEnd, settings.pressure);
+                endState = buildStateFromTD(tEnd, dSat, settings, 'mass', G);
+              } else {
+                const epsCool = (startState.I - Ix) / ((startState.d - dx) / 1000);
+                const dEnd = solveDOnRayAtTemp(
+                  startState.I,
+                  startState.d,
+                  epsCool,
+                  tEnd,
+                  settings.cpDry
+                );
+                endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+              }
+            }
+          } else {
+            // Power mode: cooling removes heat so Q is negative
+            const qRaw = cfg.endPower ?? 5;
+            const qSigned = qRaw > 0 ? -qRaw : qRaw;
+            const iEnd = startState.I + (3600 * qSigned) / G;
+
+            if (!hasCondensation) {
+              const tTry = tempFromID(iEnd, startState.d, settings.cpDry);
+              if (tTry >= startState.t_dp) {
+                endState = buildStateFromTD(tTry, startState.d, settings, 'mass', G);
+              } else {
+                const tSat = saturationTempFromEnthalpy(iEnd, settings);
+                const dSat = saturationHumidityRatio(tSat, settings.pressure);
+                endState = buildStateFromTD(tSat, dSat, settings, 'mass', G);
+                warnings.push('При заданной мощности охлаждения достигнуто насыщение (φ = 100%).');
+              }
+            } else {
+              const epsCool = (startState.I - Ix) / ((startState.d - dx) / 1000);
+              const dTry = startState.d + (1000 * (iEnd - startState.I)) / epsCool;
+              const tTry = tempFromID(iEnd, Math.max(0, dTry), settings.cpDry);
+              const dSatTry = saturationHumidityRatio(tTry, settings.pressure);
+
+              if (iEnd <= Ix || dTry > dSatTry || dTry < 0) {
+                const tSat = saturationTempFromEnthalpy(iEnd, settings);
+                const dSat = saturationHumidityRatio(tSat, settings.pressure);
+                endState = buildStateFromTD(tSat, dSat, settings, 'mass', G);
+                warnings.push('Мощность охлаждения выводит точку на кривую насыщения (φ = 100%).');
+              } else {
+                endState = buildStateFromTD(tTry, dTry, settings, 'mass', G);
+              }
+            }
+          }
+
+          Q = (G * (endState.I - startState.I)) / 3600;
+          const wVal = (G * (endState.d - startState.d)) / 1000;
+          W = Math.abs(wVal) > 1e-4 ? wVal : 0;
+          if (Math.abs(wVal) > 1e-4) {
+            epsilon = (3600 * Q) / wVal;
+          }
+          break;
+        }
+
+        case 'mixing': {
+          const f2Input = cfg.flow2 ?? {
+            mode: 'rh',
+            t: 22,
+            phi: 40,
+            d: 6.6,
+            I: 39,
+            flowMode: 'volumetric',
+            flowValue: 1000,
+          };
+          const f2Res = resolveRawPoint(f2Input, settings, evaluatedMap);
+          if (f2Res.warning) warnings.push(f2Res.warning);
+          flow2State = f2Res.state;
+          flow2Num = f2Res.linkedPointNum ?? nextPointNum++;
+
+          const gMix = startState.G + flow2State.G;
+          const dMix = (startState.G * startState.d + flow2State.G * flow2State.d) / gMix;
+          const iMix = (startState.G * startState.I + flow2State.G * flow2State.I) / gMix;
+          const tMix = tempFromID(iMix, dMix, settings.cpDry);
+          const dSatMix = saturationHumidityRatio(tMix, settings.pressure);
+
+          if (dMix > dSatMix) {
+            const tSat = saturationTempFromEnthalpy(iMix, settings);
+            const dSat = saturationHumidityRatio(tSat, settings.pressure);
+            endState = buildStateFromTD(tSat, dSat, settings, 'mass', gMix);
+            warnings.push(
+              'Точка смеси попала в область тумана (φ > 100%) — скорректирована на кривую насыщения.'
+            );
+          } else {
+            endState = buildStateFromTD(tMix, dMix, settings, 'mass', gMix);
+          }
+          Q = null;
+          W = null;
+          break;
+        }
+
+        case 'angular': {
+          const qIn = cfg.heatQ ?? 5;
+          const wIn = cfg.moistureW ?? 2;
+          const lenMode = cfg.angularLengthMode ?? 'none';
+
+          let qEff = qIn;
+          let wEff = wIn;
+
+          if (lenMode === 'temp') {
+            const tTarget = cfg.endTemp ?? startState.t + 5;
+            const dI0 = (3600 * qIn) / G;
+            const dD0 = (1000 * wIn) / G;
+            const denom = dI0 - ((R_0 + CP_VAP * tTarget) * dD0) / 1000;
+            const numer =
+              settings.cpDry * tTarget +
+              ((R_0 + CP_VAP * tTarget) * startState.d) / 1000 -
+              startState.I;
+            if (Math.abs(denom) > 1e-6) {
+              const k = numer / denom;
+              if (k < 0) {
+                warnings.push(
+                  'Заданная конечная температура лежит в обратном направлении луча процесса.'
+                );
+              }
+              qEff = qIn * k;
+              wEff = wIn * k;
+            }
+          }
+
+          const iEnd = startState.I + (3600 * qEff) / G;
+          const dEnd = Math.max(0, startState.d + (1000 * wEff) / G);
+          const tEnd = tempFromID(iEnd, dEnd, settings.cpDry);
+          endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+
+          if (endState.saturated) {
+            const tSat = saturationTempFromEnthalpy(iEnd, settings);
+            const dSat = saturationHumidityRatio(tSat, settings.pressure);
+            endState = buildStateFromTD(tSat, dSat, settings, 'mass', G);
+            warnings.push('Луч процесса пересёк кривую насыщения (φ = 100%).');
+          }
+
+          Q = (G * (endState.I - startState.I)) / 3600;
+          W = (G * (endState.d - startState.d)) / 1000;
+          epsilon = Math.abs(wIn) > 1e-6 ? (3600 * qIn) / wIn : null;
+          break;
+        }
+
+        case 'steam': {
+          const mode = cfg.steamEndMode ?? 'rh';
+          const steamT = cfg.steamTemp ?? 100;
+          // Saturated steam at 100°C: h = 2675.6 kJ/kg; superheated: 2501 + 1.86*t
+          const hSteam = Math.abs(steamT - 100) < 0.01 ? 2675.6 : R_0 + CP_VAP * steamT;
+
+          if (mode === 'rh') {
+            const targetPhi = Math.min(100, Math.max(1, cfg.endPhi ?? 60));
+            if (targetPhi < startState.phi) {
+              warnings.push('Конечная влажность ниже начальной для процесса увлажнения паром.');
+            }
+            const tEnd = solveTempOnRayAtPhi(
+              startState.I,
+              startState.d,
+              hSteam,
+              targetPhi,
+              settings,
+              startState.t - 10,
+              startState.t + 30
+            );
+            const ps = saturationVaporPressure(tEnd);
+            const dEnd = humidityRatioFromPv((targetPhi / 100) * ps, settings.pressure);
+            endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+          } else if (mode === 'd') {
+            const dEnd = Math.max(startState.d, cfg.endD ?? startState.d + 3);
+            const iEnd = startState.I + (hSteam * (dEnd - startState.d)) / 1000;
+            const tEnd = tempFromID(iEnd, dEnd, settings.cpDry);
+            endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+            if (endState.saturated) {
+              warnings.push('Достигнуто насыщение (φ = 100%) при увлажнении паром.');
+            }
+          } else {
+            const wAdd = Math.max(0, cfg.endW ?? 3);
+            const dEnd = startState.d + (1000 * wAdd) / G;
+            const iEnd = startState.I + (hSteam * (dEnd - startState.d)) / 1000;
+            const tEnd = tempFromID(iEnd, dEnd, settings.cpDry);
+            endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+            if (endState.saturated) {
+              warnings.push('Заданное выделение влаги превышает предел насыщения (φ = 100%).');
+            }
+          }
+
+          Q = (G * (endState.I - startState.I)) / 3600;
+          W = (G * (endState.d - startState.d)) / 1000;
+          epsilon = Math.abs(W) > 1e-5 ? (3600 * Q) / W : null;
+          break;
+        }
+
+        case 'adiabatic_humidification': {
+          const mode = cfg.adiabaticHumEndMode ?? 'rh';
+          // Adiabatic humidification follows constant wet-bulb temperature: dI/dd = cw * max(twb, 0)
+          const hWater = CW_LIQ * Math.max(startState.t_wb, 0);
+
+          if (mode === 'temp') {
+            const tEnd = cfg.endTemp ?? Math.max(startState.t_wb, startState.t - 5);
+            if (tEnd < startState.t_wb) {
+              warnings.push(
+                `Конечная температура ниже температуры мокрого термометра (${startState.t_wb.toFixed(1)} °C) — точка ограничена насыщением.`
+              );
+              const dSat = saturationHumidityRatio(startState.t_wb, settings.pressure);
+              endState = buildStateFromTD(startState.t_wb, dSat, settings, 'mass', G);
+            } else {
+              const dEnd = solveDOnRayAtTemp(
+                startState.I,
+                startState.d,
+                hWater,
+                tEnd,
+                settings.cpDry
+              );
+              endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+            }
+          } else if (mode === 'rh') {
+            const targetPhi = Math.min(100, Math.max(1, cfg.endPhi ?? 70));
+            const tEnd = solveTempOnRayAtPhi(
+              startState.I,
+              startState.d,
+              hWater,
+              targetPhi,
+              settings,
+              -40,
+              startState.t + 5
+            );
+            const dEnd = humidityRatioFromPv(
+              (targetPhi / 100) * saturationVaporPressure(tEnd),
+              settings.pressure
+            );
+            endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+          } else if (mode === 'd') {
+            const dEnd = Math.max(startState.d, cfg.endD ?? startState.d + 2);
+            const iEnd = startState.I + (hWater * (dEnd - startState.d)) / 1000;
+            const tEnd = tempFromID(iEnd, dEnd, settings.cpDry);
+            endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+            if (endState.saturated) {
+              warnings.push('Достигнуто насыщение (φ = 100%) при адиабатном увлажнении.');
+            }
+          } else {
+            const wAdd = Math.max(0, cfg.endW ?? 2);
+            const dEnd = startState.d + (1000 * wAdd) / G;
+            const iEnd = startState.I + (hWater * (dEnd - startState.d)) / 1000;
+            const tEnd = tempFromID(iEnd, dEnd, settings.cpDry);
+            endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+            if (endState.saturated) {
+              warnings.push('Заданное выделение влаги превышает предел насыщения (φ = 100%).');
+            }
+          }
+
+          Q = (G * (endState.I - startState.I)) / 3600;
+          W = (G * (endState.d - startState.d)) / 1000;
+          epsilon = Math.abs(W) > 1e-5 ? (3600 * Q) / W : null;
+          break;
+        }
+
+        case 'adiabatic_dehumidification': {
+          const mode = cfg.adiabaticDehumEndMode ?? 'rh';
+          const hWater = CW_LIQ * Math.max(startState.t_wb, 0);
+
+          if (mode === 'rh') {
+            const targetPhi = Math.min(100, Math.max(1, cfg.endPhi ?? 30));
+            const tEnd = solveTempOnRayAtPhi(
+              startState.I,
+              startState.d,
+              hWater,
+              targetPhi,
+              settings,
+              startState.t - 5,
+              95
+            );
+            const dEnd = humidityRatioFromPv(
+              (targetPhi / 100) * saturationVaporPressure(tEnd),
+              settings.pressure
+            );
+            endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+          } else if (mode === 'd') {
+            const dEnd = Math.max(0, Math.min(startState.d, cfg.endD ?? Math.max(0.5, startState.d - 3)));
+            const iEnd = startState.I + (hWater * (dEnd - startState.d)) / 1000;
+            const tEnd = tempFromID(iEnd, dEnd, settings.cpDry);
+            endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+          } else {
+            const wRemove = Math.abs(cfg.endW ?? 2);
+            const dEnd = Math.max(0, startState.d - (1000 * wRemove) / G);
+            if (startState.d - (1000 * wRemove) / G < 0) {
+              warnings.push('Поглощение влаги превышает исходное влагосодержание — ограничено d = 0.');
+            }
+            const iEnd = startState.I + (hWater * (dEnd - startState.d)) / 1000;
+            const tEnd = tempFromID(iEnd, dEnd, settings.cpDry);
+            endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+          }
+
+          Q = (G * (endState.I - startState.I)) / 3600;
+          W = (G * (endState.d - startState.d)) / 1000;
+          epsilon = Math.abs(W) > 1e-5 ? (3600 * Q) / W : null;
+          break;
+        }
+
+        case 'custom': {
+          const endSpec = cfg.customEnd ?? { mode: 'rh', t: 25, phi: 50, d: 9.9, I: 50.5 };
+          endState = resolveCustomEnd(endSpec, G, settings);
+          Q = (G * (endState.I - startState.I)) / 3600;
+          W = (G * (endState.d - startState.d)) / 1000;
+          epsilon = Math.abs(W) > 1e-5 ? (3600 * Q) / W : null;
+          break;
+        }
+      }
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Ошибка расчёта процесса';
+    }
+
+    const endNum = nextPointNum++;
+    const evaluated: EvaluatedProcess = {
+      config: cfg,
+      startNum,
+      flow2Num,
+      endNum,
+      startState,
+      flow2State,
+      endState,
+      Q,
+      W,
+      epsilon,
+      coilTemp,
+      error,
+      warnings,
+    };
+
+    results.push(evaluated);
+    evaluatedMap.set(cfg.id, evaluated);
+  }
+
+  return results;
+}

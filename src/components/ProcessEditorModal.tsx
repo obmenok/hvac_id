@@ -1,0 +1,1172 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronUp,
+  Cloud,
+  Compass,
+  Droplet,
+  Droplets,
+  Fan,
+  Flame,
+  GitMerge,
+  Link2,
+  Sliders,
+  Snowflake,
+  Thermometer,
+  Unlink,
+  Waves,
+  Wind,
+  X,
+  Zap,
+  Check,
+} from 'lucide-react';
+import { evaluateProcesses } from '../engine/processes';
+import type {
+  ChartSettings,
+  EvaluatedProcess,
+  FlowMode,
+  PointInput,
+  PointInputMode,
+  ProcessConfig,
+  ProcessType,
+} from '../engine/types';
+import { PROCESS_META } from '../engine/types';
+import { fmt } from '../utils/export';
+
+const COLOR_SWATCHES = [
+  '#e53935',
+  '#1e88e5',
+  '#8e24aa',
+  '#f59e0b',
+  '#10b981',
+  '#0284c7',
+  '#b45309',
+  '#475569',
+  '#ec4899',
+  '#14b8a6',
+];
+
+function getTypeIcon(type: ProcessType, size = 22) {
+  switch (type) {
+    case 'heating':
+      return <Flame size={size} />;
+    case 'cooling':
+      return <Snowflake size={size} />;
+    case 'mixing':
+      return <GitMerge size={size} />;
+    case 'angular':
+      return <Compass size={size} />;
+    case 'steam':
+      return <Cloud size={size} />;
+    case 'adiabatic_humidification':
+      return <Droplets size={size} />;
+    case 'adiabatic_dehumidification':
+      return <Droplet size={size} />;
+    case 'custom':
+      return <Sliders size={size} />;
+  }
+}
+
+export function createDefaultProcess(
+  type: ProcessType,
+  existingCount: number,
+  lastEvaluated?: EvaluatedProcess
+): ProcessConfig {
+  const id = `proc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const meta = PROCESS_META[type];
+  const baseName = existingCount === 0 ? meta.label : `${meta.label} ${existingCount + 1}`;
+
+  const defaultStart: PointInput = lastEvaluated
+    ? {
+        mode: 'rh',
+        t: Number(lastEvaluated.endState.t.toFixed(1)),
+        phi: Number(lastEvaluated.endState.phi.toFixed(1)),
+        d: Number(lastEvaluated.endState.d.toFixed(1)),
+        I: Number(lastEvaluated.endState.I.toFixed(1)),
+        flowMode: 'volumetric',
+        flowValue: Math.round(lastEvaluated.endState.L),
+        link: null,
+      }
+    : {
+        mode: 'rh',
+        t: type === 'cooling' || type.startsWith('adiabatic') ? 25 : 0,
+        phi: type === 'cooling' || type === 'adiabatic_dehumidification' ? 60 : 50,
+        d: 6,
+        I: 35,
+        flowMode: 'volumetric',
+        flowValue: 1000,
+        link: null,
+      };
+
+  const base: ProcessConfig = {
+    id,
+    type,
+    name: baseName,
+    color: meta.defaultColor,
+    visible: true,
+    start: defaultStart,
+  };
+
+  switch (type) {
+    case 'heating':
+      return { ...base, heatingEndMode: 'temp', endTemp: Math.round(defaultStart.t + 20), endPower: 10 };
+    case 'cooling':
+      return {
+        ...base,
+        coolingEndMode: 'temp',
+        endTemp: Math.max(10, Math.round(defaultStart.t - 12)),
+        endPower: 10,
+        coilTemp: 6,
+      };
+    case 'mixing':
+      return {
+        ...base,
+        start: { ...defaultStart, t: -10, phi: 80, flowValue: 1000 },
+        flow2: {
+          mode: 'rh',
+          t: 22,
+          phi: 40,
+          d: 6.6,
+          I: 39,
+          flowMode: 'volumetric',
+          flowValue: 2000,
+          link: null,
+        },
+      };
+    case 'angular':
+      return {
+        ...base,
+        start: { ...defaultStart, t: 18, phi: 50 },
+        heatQ: 5,
+        moistureW: 2,
+        angularLengthMode: 'none',
+        endTemp: 24,
+      };
+    case 'steam':
+      return {
+        ...base,
+        start: { ...defaultStart, t: 20, phi: 30 },
+        steamEndMode: 'rh',
+        endPhi: 60,
+        endD: 9,
+        endW: 4,
+        steamTemp: 100,
+      };
+    case 'adiabatic_humidification':
+      return {
+        ...base,
+        start: { ...defaultStart, t: 25, phi: 30 },
+        adiabaticHumEndMode: 'rh',
+        endTemp: 18,
+        endPhi: 70,
+        endD: 9,
+        endW: 3,
+      };
+    case 'adiabatic_dehumidification':
+      return {
+        ...base,
+        start: { ...defaultStart, t: 25, phi: 60 },
+        adiabaticDehumEndMode: 'rh',
+        endPhi: 30,
+        endD: 8,
+        endW: 3,
+      };
+    case 'custom':
+      return {
+        ...base,
+        start: { ...defaultStart, t: 10, phi: 50 },
+        customEnd: { mode: 'rh', t: 25, phi: 50, d: 9.9, I: 50.3 },
+      };
+  }
+}
+
+interface PointBlockProps {
+  title: string;
+  point: PointInput;
+  onChange: (next: PointInput) => void;
+  linkableProcesses: EvaluatedProcess[];
+}
+
+const PointBlock: React.FC<PointBlockProps> = ({
+  title,
+  point,
+  onChange,
+  linkableProcesses,
+}) => {
+  const isLinked = Boolean(point.link);
+
+  const setMode = (mode: PointInputMode) => onChange({ ...point, mode });
+  const setFlowMode = (flowMode: FlowMode) => onChange({ ...point, flowMode });
+
+  return (
+    <div>
+      <h3 className="section-title">{title}</h3>
+
+      {!isLinked && (
+        <>
+          <div className="mode-tiles">
+            <button
+              type="button"
+              className={`mode-tile ${point.mode === 'rh' ? 'active' : ''}`}
+              onClick={() => setMode('rh')}
+            >
+              <Droplet size={16} />
+              <span>По отн. влажности</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-tile ${point.mode === 'd' ? 'active' : ''}`}
+              onClick={() => setMode('d')}
+            >
+              <Droplets size={16} />
+              <span>По влагосод.</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-tile ${point.mode === 'I' ? 'active' : ''}`}
+              onClick={() => setMode('I')}
+            >
+              <Waves size={16} />
+              <span>По энтальпии</span>
+            </button>
+          </div>
+
+          <div className="field-row">
+            <label>Температура t, °C</label>
+            <input
+              type="number"
+              step="0.5"
+              className="field-input"
+              value={point.t}
+              onChange={(e) => onChange({ ...point, t: Number(e.target.value) })}
+            />
+          </div>
+
+          {point.mode === 'rh' && (
+            <div className="field-row">
+              <label>Относительная влажность φ, %</label>
+              <input
+                type="number"
+                step="1"
+                min={0}
+                max={100}
+                className="field-input"
+                value={point.phi}
+                onChange={(e) => onChange({ ...point, phi: Number(e.target.value) })}
+              />
+            </div>
+          )}
+
+          {point.mode === 'd' && (
+            <div className="field-row">
+              <label>Влагосодержание d, г/кг</label>
+              <input
+                type="number"
+                step="0.1"
+                min={0}
+                className="field-input"
+                value={point.d}
+                onChange={(e) => onChange({ ...point, d: Number(e.target.value) })}
+              />
+            </div>
+          )}
+
+          {point.mode === 'I' && (
+            <div className="field-row">
+              <label>Энтальпия I, кДж/кг</label>
+              <input
+                type="number"
+                step="0.5"
+                className="field-input"
+                value={point.I}
+                onChange={(e) => onChange({ ...point, I: Number(e.target.value) })}
+              />
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Link to previous process */}
+      {linkableProcesses.length > 0 && (
+        <div className="link-box">
+          {!isLinked ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                const last = linkableProcesses[linkableProcesses.length - 1];
+                onChange({
+                  ...point,
+                  link: { processId: last.config.id, which: 'end', inheritFlow: true },
+                });
+              }}
+            >
+              <Link2 size={14} />
+              Добавить ссылку на точку процесса
+            </button>
+          ) : (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--primary)' }}>
+                  Привязано к точке:
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => onChange({ ...point, link: null })}
+                >
+                  <Unlink size={13} />
+                  Отвязать
+                </button>
+              </div>
+              <select
+                className="field-select"
+                value={`${point.link!.processId}:${point.link!.which}`}
+                onChange={(e) => {
+                  const [processId, which] = e.target.value.split(':') as [
+                    string,
+                    'start' | 'end',
+                  ];
+                  onChange({
+                    ...point,
+                    link: { ...point.link!, processId, which },
+                  });
+                }}
+              >
+                {linkableProcesses.map((lp) => (
+                  <React.Fragment key={lp.config.id}>
+                    <option value={`${lp.config.id}:end`}>
+                      Точка №{lp.endNum} — Конец «{lp.config.name}» ({fmt(lp.endState.t, 1)} °C,{' '}
+                      {fmt(lp.endState.phi, 1)}%, {fmt(lp.endState.L, 0)} м³/ч)
+                    </option>
+                    <option value={`${lp.config.id}:start`}>
+                      Точка №{lp.startNum} — Начало «{lp.config.name}» ({fmt(lp.startState.t, 1)} °C,{' '}
+                      {fmt(lp.startState.phi, 1)}%)
+                    </option>
+                  </React.Fragment>
+                ))}
+              </select>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={point.link!.inheritFlow}
+                  onChange={(e) =>
+                    onChange({
+                      ...point,
+                      link: { ...point.link!, inheritFlow: e.target.checked },
+                    })
+                  }
+                />
+                Наследовать массовый расход воздуха G
+              </label>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Air Flow section */}
+      {(!isLinked || !point.link?.inheritFlow) && (
+        <div style={{ marginTop: 14 }}>
+          <h3 className="section-title">Расход воздуха</h3>
+          <div className="mode-tiles">
+            <button
+              type="button"
+              className={`mode-tile ${point.flowMode === 'volumetric' ? 'active' : ''}`}
+              onClick={() => setFlowMode('volumetric')}
+            >
+              <Fan size={16} />
+              <span>Объёмный</span>
+            </button>
+            <button
+              type="button"
+              className={`mode-tile ${point.flowMode === 'mass' ? 'active' : ''}`}
+              onClick={() => setFlowMode('mass')}
+            >
+              <Wind size={16} />
+              <span>Массовый</span>
+            </button>
+          </div>
+          <div className="field-row">
+            <label>
+              {point.flowMode === 'volumetric'
+                ? 'Расход воздуха L, м³/ч'
+                : 'Массовый расход G, кг/ч'}
+            </label>
+            <input
+              type="number"
+              step="50"
+              min={1}
+              className="field-input"
+              value={point.flowValue}
+              onChange={(e) =>
+                onChange({ ...point, flowValue: Math.max(1, Number(e.target.value)) })
+              }
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface ProcessEditorModalProps {
+  initialProcess: ProcessConfig | null; // null => creating new (start at type picker)
+  allProcesses: ProcessConfig[];
+  evaluatedProcesses: EvaluatedProcess[];
+  settings: ChartSettings;
+  onSave: (proc: ProcessConfig) => void;
+  onClose: () => void;
+}
+
+export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
+  initialProcess,
+  allProcesses,
+  evaluatedProcesses,
+  settings,
+  onSave,
+  onClose,
+}) => {
+  const [draft, setDraft] = useState<ProcessConfig | null>(initialProcess);
+  const [showExtra, setShowExtra] = useState(false);
+
+  // Only allow linking to processes BEFORE this one in the list (prevents cycles!)
+  const linkableProcesses = useMemo(() => {
+    if (!draft) return evaluatedProcesses;
+    const idx = allProcesses.findIndex((p) => p.id === draft.id);
+    if (idx === -1) return evaluatedProcesses;
+    return evaluatedProcesses.slice(0, idx);
+  }, [allProcesses, evaluatedProcesses, draft]);
+
+  // Live preview evaluation
+  const preview = useMemo(() => {
+    if (!draft) return null;
+    const idx = allProcesses.findIndex((p) => p.id === draft.id);
+    const list =
+      idx === -1
+        ? [...allProcesses, draft]
+        : allProcesses.map((p, i) => (i === idx ? draft : p));
+    const evals = evaluateProcesses(list, settings);
+    return evals.find((e) => e.config.id === draft.id) ?? null;
+  }, [draft, allProcesses, settings]);
+
+  const handleSelectType = (type: ProcessType) => {
+    const lastEval = evaluatedProcesses[evaluatedProcesses.length - 1];
+    setDraft(createDefaultProcess(type, allProcesses.length, lastEval));
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft) return;
+    onSave(draft);
+  };
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal-card" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2>
+            {draft && !initialProcess && (
+              <button
+                type="button"
+                className="btn btn-icon"
+                onClick={() => setDraft(null)}
+                title="Назад к выбору типа процесса"
+              >
+                <ArrowLeft size={18} />
+              </button>
+            )}
+            {draft ? PROCESS_META[draft.type].label : 'Выберите тип процесса'}
+          </h2>
+          <button type="button" className="btn btn-icon" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </div>
+
+        {!draft ? (
+          <div className="modal-body">
+            <div className="type-grid">
+              {(Object.keys(PROCESS_META) as ProcessType[]).map((type) => {
+                const meta = PROCESS_META[type];
+                return (
+                  <button
+                    key={type}
+                    type="button"
+                    className="type-tile"
+                    onClick={() => handleSelectType(type)}
+                  >
+                    <div
+                      className="type-tile-icon"
+                      style={{ backgroundColor: meta.defaultColor }}
+                    >
+                      {getTypeIcon(type)}
+                    </div>
+                    <span className="type-tile-title">{meta.label}</span>
+                    <span className="type-tile-desc">{meta.description}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+            <div className="modal-body">
+              <div className="editor-grid">
+                {/* LEFT COLUMN: Start point (or Stream 1 for Mixing) */}
+                <PointBlock
+                  title={draft.type === 'mixing' ? 'Точка первого потока' : 'Начальная точка'}
+                  point={draft.start}
+                  onChange={(start) => setDraft({ ...draft, start })}
+                  linkableProcesses={linkableProcesses}
+                />
+
+                {/* RIGHT COLUMN: End point / Stream 2 */}
+                <div>
+                  {draft.type === 'mixing' && draft.flow2 && (
+                    <PointBlock
+                      title="Точка второго потока"
+                      point={draft.flow2}
+                      onChange={(flow2) => setDraft({ ...draft, flow2 })}
+                      linkableProcesses={linkableProcesses}
+                    />
+                  )}
+
+                  {draft.type === 'heating' && (
+                    <>
+                      <h3 className="section-title">Конечная точка</h3>
+                      <div className="mode-tiles">
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.heatingEndMode !== 'power' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, heatingEndMode: 'temp' })}
+                        >
+                          <Thermometer size={16} />
+                          <span>По температуре</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.heatingEndMode === 'power' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, heatingEndMode: 'power' })}
+                        >
+                          <Zap size={16} />
+                          <span>По мощности</span>
+                        </button>
+                      </div>
+                      {draft.heatingEndMode === 'power' ? (
+                        <div className="field-row">
+                          <label>Мощность нагрева Q, кВт</label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            className="field-input"
+                            value={draft.endPower ?? 10}
+                            onChange={(e) => setDraft({ ...draft, endPower: Number(e.target.value) })}
+                          />
+                        </div>
+                      ) : (
+                        <div className="field-row">
+                          <label>Конечная температура t, °C</label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            className="field-input"
+                            value={draft.endTemp ?? 20}
+                            onChange={(e) => setDraft({ ...draft, endTemp: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {draft.type === 'cooling' && (
+                    <>
+                      <h3 className="section-title">Конечная точка</h3>
+                      <div className="mode-tiles">
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.coolingEndMode !== 'power' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, coolingEndMode: 'temp' })}
+                        >
+                          <Thermometer size={16} />
+                          <span>По температуре</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.coolingEndMode === 'power' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, coolingEndMode: 'power' })}
+                        >
+                          <Zap size={16} />
+                          <span>По мощности</span>
+                        </button>
+                      </div>
+                      {draft.coolingEndMode === 'power' ? (
+                        <div className="field-row">
+                          <label>Холодопроизводительность Q, кВт</label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            className="field-input"
+                            value={draft.endPower ?? 10}
+                            onChange={(e) => setDraft({ ...draft, endPower: Number(e.target.value) })}
+                          />
+                        </div>
+                      ) : (
+                        <div className="field-row">
+                          <label>Конечная температура t, °C</label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            className="field-input"
+                            value={draft.endTemp ?? 14}
+                            onChange={(e) => setDraft({ ...draft, endTemp: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                      <div className="field-row">
+                        <label>
+                          Температура поверхности охладителя tх, °C
+                          <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)' }}>
+                            Вода: 9–11 °C • Фреон: 5–7 °C
+                          </span>
+                        </label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          className="field-input"
+                          value={draft.coilTemp ?? 6}
+                          onChange={(e) => setDraft({ ...draft, coilTemp: Number(e.target.value) })}
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {draft.type === 'angular' && (
+                    <>
+                      <h3 className="section-title">Конечная точка (луч ε)</h3>
+                      <div className="field-row">
+                        <label>
+                          Выделяемое полное тепло Q, кВт
+                          <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)' }}>
+                            Для поглощения — со знаком минус
+                          </span>
+                        </label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          className="field-input"
+                          value={draft.heatQ ?? 5}
+                          onChange={(e) => setDraft({ ...draft, heatQ: Number(e.target.value) })}
+                        />
+                      </div>
+                      <div className="field-row">
+                        <label>
+                          Выделяемая влага W, кг/ч
+                          <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)' }}>
+                            Для поглощения — со знаком минус
+                          </span>
+                        </label>
+                        <input
+                          type="number"
+                          step="0.2"
+                          className="field-input"
+                          value={draft.moistureW ?? 2}
+                          onChange={(e) => setDraft({ ...draft, moistureW: Number(e.target.value) })}
+                        />
+                      </div>
+
+                      <h3 className="section-title" style={{ marginTop: 14 }}>
+                        Изменение длины процесса
+                      </h3>
+                      <div className="mode-tiles">
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.angularLengthMode === 'temp' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, angularLengthMode: 'temp' })}
+                        >
+                          <Thermometer size={16} />
+                          <span>По температуре</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.angularLengthMode !== 'temp' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, angularLengthMode: 'none' })}
+                        >
+                          <X size={16} />
+                          <span>Нет</span>
+                        </button>
+                      </div>
+                      {draft.angularLengthMode === 'temp' && (
+                        <div className="field-row">
+                          <label>Целевая температура t, °C</label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            className="field-input"
+                            value={draft.endTemp ?? 24}
+                            onChange={(e) => setDraft({ ...draft, endTemp: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {draft.type === 'steam' && (
+                    <>
+                      <h3 className="section-title">Конечная точка</h3>
+                      <div className="mode-tiles">
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.steamEndMode === 'rh' || !draft.steamEndMode ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, steamEndMode: 'rh' })}
+                        >
+                          <Droplet size={16} />
+                          <span>По отн. влажности</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.steamEndMode === 'd' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, steamEndMode: 'd' })}
+                        >
+                          <Droplets size={16} />
+                          <span>По влагосод.</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.steamEndMode === 'W' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, steamEndMode: 'W' })}
+                        >
+                          <Cloud size={16} />
+                          <span>По выделению влаги</span>
+                        </button>
+                      </div>
+
+                      {(draft.steamEndMode === 'rh' || !draft.steamEndMode) && (
+                        <div className="field-row">
+                          <label>Относительная влажность φ, %</label>
+                          <input
+                            type="number"
+                            step="1"
+                            min={1}
+                            max={100}
+                            className="field-input"
+                            value={draft.endPhi ?? 60}
+                            onChange={(e) => setDraft({ ...draft, endPhi: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                      {draft.steamEndMode === 'd' && (
+                        <div className="field-row">
+                          <label>Конечное влагосодержание d, г/кг</label>
+                          <input
+                            type="number"
+                            step="0.2"
+                            min={0}
+                            className="field-input"
+                            value={draft.endD ?? 9}
+                            onChange={(e) => setDraft({ ...draft, endD: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                      {draft.steamEndMode === 'W' && (
+                        <div className="field-row">
+                          <label>Выделение пара W, кг/ч</label>
+                          <input
+                            type="number"
+                            step="0.2"
+                            min={0}
+                            className="field-input"
+                            value={draft.endW ?? 4}
+                            onChange={(e) => setDraft({ ...draft, endW: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {draft.type === 'adiabatic_humidification' && (
+                    <>
+                      <h3 className="section-title">Конечная точка</h3>
+                      <div className="mode-tiles">
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.adiabaticHumEndMode === 'temp' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, adiabaticHumEndMode: 'temp' })}
+                        >
+                          <Thermometer size={16} />
+                          <span>По температуре</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.adiabaticHumEndMode === 'rh' || !draft.adiabaticHumEndMode ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, adiabaticHumEndMode: 'rh' })}
+                        >
+                          <Droplet size={16} />
+                          <span>По отн. влажности</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.adiabaticHumEndMode === 'd' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, adiabaticHumEndMode: 'd' })}
+                        >
+                          <Droplets size={16} />
+                          <span>По влагосод.</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.adiabaticHumEndMode === 'W' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, adiabaticHumEndMode: 'W' })}
+                        >
+                          <Cloud size={16} />
+                          <span>По выделению влаги</span>
+                        </button>
+                      </div>
+
+                      {draft.adiabaticHumEndMode === 'temp' && (
+                        <div className="field-row">
+                          <label>Конечная температура t, °C</label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            className="field-input"
+                            value={draft.endTemp ?? 18}
+                            onChange={(e) => setDraft({ ...draft, endTemp: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                      {(draft.adiabaticHumEndMode === 'rh' || !draft.adiabaticHumEndMode) && (
+                        <div className="field-row">
+                          <label>Относительная влажность φ, %</label>
+                          <input
+                            type="number"
+                            step="1"
+                            min={1}
+                            max={100}
+                            className="field-input"
+                            value={draft.endPhi ?? 70}
+                            onChange={(e) => setDraft({ ...draft, endPhi: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                      {draft.adiabaticHumEndMode === 'd' && (
+                        <div className="field-row">
+                          <label>Конечное влагосодержание d, г/кг</label>
+                          <input
+                            type="number"
+                            step="0.2"
+                            min={0}
+                            className="field-input"
+                            value={draft.endD ?? 9}
+                            onChange={(e) => setDraft({ ...draft, endD: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                      {draft.adiabaticHumEndMode === 'W' && (
+                        <div className="field-row">
+                          <label>Выделение влаги W, кг/ч</label>
+                          <input
+                            type="number"
+                            step="0.2"
+                            min={0}
+                            className="field-input"
+                            value={draft.endW ?? 3}
+                            onChange={(e) => setDraft({ ...draft, endW: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {draft.type === 'adiabatic_dehumidification' && (
+                    <>
+                      <h3 className="section-title">Конечная точка</h3>
+                      <div className="mode-tiles">
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.adiabaticDehumEndMode === 'rh' || !draft.adiabaticDehumEndMode ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, adiabaticDehumEndMode: 'rh' })}
+                        >
+                          <Droplet size={16} />
+                          <span>По отн. влажности</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.adiabaticDehumEndMode === 'd' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, adiabaticDehumEndMode: 'd' })}
+                        >
+                          <Droplets size={16} />
+                          <span>По влагосод.</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.adiabaticDehumEndMode === 'W' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, adiabaticDehumEndMode: 'W' })}
+                        >
+                          <Cloud size={16} />
+                          <span>По поглощению влаги</span>
+                        </button>
+                      </div>
+
+                      {(draft.adiabaticDehumEndMode === 'rh' || !draft.adiabaticDehumEndMode) && (
+                        <div className="field-row">
+                          <label>Относительная влажность φ, %</label>
+                          <input
+                            type="number"
+                            step="1"
+                            min={1}
+                            max={100}
+                            className="field-input"
+                            value={draft.endPhi ?? 30}
+                            onChange={(e) => setDraft({ ...draft, endPhi: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                      {draft.adiabaticDehumEndMode === 'd' && (
+                        <div className="field-row">
+                          <label>Конечное влагосодержание d, г/кг</label>
+                          <input
+                            type="number"
+                            step="0.2"
+                            min={0}
+                            className="field-input"
+                            value={draft.endD ?? 8}
+                            onChange={(e) => setDraft({ ...draft, endD: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                      {draft.adiabaticDehumEndMode === 'W' && (
+                        <div className="field-row">
+                          <label>Поглощение влаги W, кг/ч</label>
+                          <input
+                            type="number"
+                            step="0.2"
+                            min={0}
+                            className="field-input"
+                            value={draft.endW ?? 3}
+                            onChange={(e) => setDraft({ ...draft, endW: Number(e.target.value) })}
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {draft.type === 'custom' && draft.customEnd && (
+                    <>
+                      <h3 className="section-title">Конечная точка</h3>
+                      <div className="mode-tiles">
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.customEnd.mode === 'rh' ? 'active' : ''}`}
+                          onClick={() =>
+                            setDraft({ ...draft, customEnd: { ...draft.customEnd!, mode: 'rh' } })
+                          }
+                        >
+                          <Droplet size={16} />
+                          <span>По отн. влажности</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.customEnd.mode === 'd' ? 'active' : ''}`}
+                          onClick={() =>
+                            setDraft({ ...draft, customEnd: { ...draft.customEnd!, mode: 'd' } })
+                          }
+                        >
+                          <Droplets size={16} />
+                          <span>По влагосод.</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.customEnd.mode === 'I' ? 'active' : ''}`}
+                          onClick={() =>
+                            setDraft({ ...draft, customEnd: { ...draft.customEnd!, mode: 'I' } })
+                          }
+                        >
+                          <Waves size={16} />
+                          <span>По энтальпии</span>
+                        </button>
+                      </div>
+
+                      <div className="field-row">
+                        <label>Температура t, °C</label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          className="field-input"
+                          value={draft.customEnd.t}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              customEnd: { ...draft.customEnd!, t: Number(e.target.value) },
+                            })
+                          }
+                        />
+                      </div>
+
+                      {draft.customEnd.mode === 'rh' && (
+                        <div className="field-row">
+                          <label>Относительная влажность φ, %</label>
+                          <input
+                            type="number"
+                            step="1"
+                            min={0}
+                            max={100}
+                            className="field-input"
+                            value={draft.customEnd.phi}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                customEnd: { ...draft.customEnd!, phi: Number(e.target.value) },
+                              })
+                            }
+                          />
+                        </div>
+                      )}
+                      {draft.customEnd.mode === 'd' && (
+                        <div className="field-row">
+                          <label>Влагосодержание d, г/кг</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min={0}
+                            className="field-input"
+                            value={draft.customEnd.d}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                customEnd: { ...draft.customEnd!, d: Number(e.target.value) },
+                              })
+                            }
+                          />
+                        </div>
+                      )}
+                      {draft.customEnd.mode === 'I' && (
+                        <div className="field-row">
+                          <label>Энтальпия I, кДж/кг</label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            className="field-input"
+                            value={draft.customEnd.I}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                customEnd: { ...draft.customEnd!, I: Number(e.target.value) },
+                              })
+                            }
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Live Calculation Preview */}
+              {preview && (
+                <div className="preview-strip">
+                  <strong style={{ color: 'var(--primary)' }}>Предварительный расчёт:</strong>
+                  <span className="mono">
+                    t₂ = <strong>{fmt(preview.endState.t, 1)} °C</strong>
+                  </span>
+                  <span className="mono">
+                    φ₂ = <strong>{fmt(preview.endState.phi, 1)} %</strong>
+                  </span>
+                  <span className="mono">
+                    d₂ = <strong>{fmt(preview.endState.d, 1)} г/кг</strong>
+                  </span>
+                  <span className="mono">
+                    I₂ = <strong>{fmt(preview.endState.I, 1)} кДж/кг</strong>
+                  </span>
+                  {preview.Q !== null && (
+                    <span className="mono">
+                      Q = <strong>{fmt(preview.Q, 2)} кВт</strong>
+                    </span>
+                  )}
+                  {preview.W !== null && (
+                    <span className="mono">
+                      W = <strong>{fmt(preview.W, 2)} кг/ч</strong>
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Extra Settings (ДОПОЛНИТЕЛЬНО) */}
+              <button
+                type="button"
+                className="extra-toggle"
+                onClick={() => setShowExtra((v) => !v)}
+              >
+                ДОПОЛНИТЕЛЬНО {showExtra ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              </button>
+
+              {showExtra && (
+                <div className="extra-box">
+                  <div>
+                    <div className="field-row" style={{ marginBottom: 8 }}>
+                      <label style={{ flex: '0 0 155px' }}>Наименование</label>
+                      <input
+                        type="text"
+                        className="field-input wide"
+                        value={draft.name}
+                        onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                      />
+                    </div>
+                    {draft.type === 'steam' && (
+                      <div className="field-row" style={{ marginBottom: 0 }}>
+                        <label style={{ flex: '0 0 155px' }}>Температура пара, °C</label>
+                        <input
+                          type="number"
+                          step="5"
+                          min={100}
+                          max={250}
+                          className="field-input"
+                          value={draft.steamTemp ?? 100}
+                          onChange={(e) =>
+                            setDraft({ ...draft, steamTemp: Number(e.target.value) })
+                          }
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>
+                      Цвет на диаграмме
+                    </div>
+                    <div className="color-swatches">
+                      {COLOR_SWATCHES.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          className={`swatch-btn ${draft.color === c ? 'active' : ''}`}
+                          style={{ backgroundColor: c }}
+                          onClick={() => setDraft({ ...draft, color: c })}
+                        />
+                      ))}
+                      <input
+                        type="color"
+                        value={draft.color}
+                        onChange={(e) => setDraft({ ...draft, color: e.target.value })}
+                        style={{ width: 26, height: 26, border: 'none', background: 'none', cursor: 'pointer' }}
+                        title="Произвольный цвет"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="modal-footer">
+              <button type="button" className="btn" onClick={onClose}>
+                Отмена
+              </button>
+              <button type="submit" className="btn btn-primary">
+                <Check size={15} />
+                OK
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+};
