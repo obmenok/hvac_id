@@ -7,8 +7,10 @@ import {
 } from 'lucide-react';
 import {
   buildStateFromTD,
+  dewPointFromPv,
   enthalpyFromTD,
   humidityRatioFromPv,
+  pvFromHumidityRatio,
   saturationHumidityRatio,
   saturationVaporPressure,
   tempFromID,
@@ -27,10 +29,10 @@ interface PsychroChartProps {
 
 const SVG_W = 980;
 const SVG_H = 740;
-const MARGIN = { left: 72, right: 62, top: 32, bottom: 60 };
+const MARGIN = { left: 74, right: 64, top: 34, bottom: 60 };
 const PLOT_W = SVG_W - MARGIN.left - MARGIN.right;
 const PLOT_H = SVG_H - MARGIN.top - MARGIN.bottom;
-const RAMZIN_SKEW = 1.95; // kJ/kg per (g/kg) -> classic upward isotherms & ~135° isoenthalps
+const RAMZIN_SKEW = 1.8; // kJ/kg per (g/kg) -> true oblique Ramzin look (upward isotherms, steep isoenthalps)
 
 function niceStep(range: number, targetTicks: number): number {
   const raw = range / Math.max(1, targetTicks);
@@ -60,41 +62,57 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
   const { dMin, dMax, tMin, tMax, pressure, cpDry, projection, darkMode } = settings;
   const safeDMax = Math.max(dMin + 4, dMax);
   const safeTMax = Math.max(tMin + 10, tMax);
+  const isAshrae = projection === 'ashrae';
 
-  // Coordinate system helpers
+  // Unified coordinate system for all 3 projections
   const coords = useMemo(() => {
-    const yMin = projection === 'ramzin' ? cpDry * tMin : tMin;
-    const yMax = projection === 'ramzin' ? cpDry * safeTMax + 8 : safeTMax;
+    const yMinRamzin = cpDry * tMin;
+    const yMaxRamzin = cpDry * safeTMax + 10;
 
-    const toX = (d: number) => MARGIN.left + ((d - dMin) / (safeDMax - dMin)) * PLOT_W;
-
-    const toYVal = (t: number, d: number) =>
-      projection === 'ramzin' ? enthalpyFromTD(t, d, cpDry) - RAMZIN_SKEW * d : t;
-
-    const toY = (t: number, d: number) => {
-      const yv = toYVal(t, d);
-      return MARGIN.top + ((yMax - yv) / (yMax - yMin)) * PLOT_H;
+    const toPoint = (t: number, d: number): { x: number; y: number } => {
+      if (projection === 'ashrae') {
+        // Horizontal X = t (°C), Vertical Y = d (g/kg)
+        const x = MARGIN.left + ((t - tMin) / (safeTMax - tMin)) * PLOT_W;
+        const y = MARGIN.top + ((safeDMax - d) / (safeDMax - dMin)) * PLOT_H;
+        return { x, y };
+      }
+      // Horizontal X = d (g/kg)
+      const x = MARGIN.left + ((d - dMin) / (safeDMax - dMin)) * PLOT_W;
+      if (projection === 'ramzin') {
+        const yv = enthalpyFromTD(t, d, cpDry) - RAMZIN_SKEW * d;
+        const y = MARGIN.top + ((yMaxRamzin - yv) / (yMaxRamzin - yMinRamzin)) * PLOT_H;
+        return { x, y };
+      }
+      // rectangular d-t
+      const y = MARGIN.top + ((safeTMax - t) / (safeTMax - tMin)) * PLOT_H;
+      return { x, y };
     };
 
     const fromPx = (xPx: number, yPx: number): { t: number; d: number } => {
+      if (projection === 'ashrae') {
+        const t = tMin + ((xPx - MARGIN.left) / PLOT_W) * (safeTMax - tMin);
+        const d = safeDMax - ((yPx - MARGIN.top) / PLOT_H) * (safeDMax - dMin);
+        return { t, d };
+      }
       const d = dMin + ((xPx - MARGIN.left) / PLOT_W) * (safeDMax - dMin);
-      const yv = yMax - ((yPx - MARGIN.top) / PLOT_H) * (yMax - yMin);
       if (projection === 'ramzin') {
+        const yv = yMaxRamzin - ((yPx - MARGIN.top) / PLOT_H) * (yMaxRamzin - yMinRamzin);
         const I = yv + RAMZIN_SKEW * d;
         const t = tempFromID(I, d, cpDry);
         return { t, d };
       }
-      return { t: yv, d };
+      const t = safeTMax - ((yPx - MARGIN.top) / PLOT_H) * (safeTMax - tMin);
+      return { t, d };
     };
 
-    return { yMin, yMax, toX, toY, fromPx };
+    return { toPoint, fromPx };
   }, [dMin, safeDMax, tMin, safeTMax, cpDry, projection]);
 
   // Precompute grid lines, RH curves, enthalpy lines, fog polygon, optional wet-bulb lines
   const geometry = useMemo(() => {
-    const { toX, toY } = coords;
+    const { toPoint } = coords;
 
-    // 1. Vertical d grid
+    // 1. d ticks
     const dStep = niceStep(safeDMax - dMin, 14);
     const dTicks: number[] = [];
     const dStart = Math.ceil(dMin / dStep) * dStep;
@@ -102,7 +120,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
       dTicks.push(Number(d.toFixed(2)));
     }
 
-    // 2. Isotherms t = const
+    // 2. t ticks
     const tStep = niceStep(safeTMax - tMin, 16);
     const tTicks: number[] = [];
     const tStart = Math.ceil(tMin / tStep) * tStep;
@@ -111,24 +129,27 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
     }
 
     const isotherms = tTicks.map((t) => {
-      const dSat = saturationHumidityRatio(t, pressure);
-      const dEnd = Math.min(safeDMax, Math.max(dMin, dSat));
-      const x1 = toX(dMin);
-      const y1 = toY(t, dMin);
-      const x2Full = toX(safeDMax);
-      const y2Full = toY(t, safeDMax);
-      const xSat = toX(dEnd);
-      const ySat = toY(t, dEnd);
-      return { t, x1, y1, x2Full, y2Full, xSat, ySat, hasDryPortion: dSat > dMin };
+      const p1 = toPoint(t, dMin);
+      const p2 = toPoint(t, safeDMax);
+      return { t, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
     });
 
-    // 3. Relative humidity curves (10% .. 100%)
+    const moistureLines = dTicks.map((d) => {
+      const p1 = toPoint(tMin, d);
+      const p2 = toPoint(safeTMax, d);
+      return { d, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+    });
+
+    // 3. Relative humidity curves (10% .. 100%) with curve-aligned inline labels
+    // Draw all 10% step curves; label canonical set [10, 20, 30, 40, 50, 60, 80, 100]
+    // so 70% (between 60/80) and 90% (between 80/100) never crowd the upper saturation zone.
     const rhLevels = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
-    const tSamples = 140;
+    const labeledRhSet = new Set([10, 20, 30, 40, 50, 60, 80, 100]);
+    const tSamples = 180;
     const tLowSample = tMin - 15;
     const tHighSample = safeTMax + 25;
 
-    const rhCurves = rhLevels.map((rh) => {
+    const rawRhCurves = rhLevels.map((rh) => {
       const pts: { x: number; y: number; t: number; d: number }[] = [];
       for (let i = 0; i <= tSamples; i++) {
         const t = tLowSample + (i / tSamples) * (tHighSample - tLowSample);
@@ -136,42 +157,154 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
         const pv = (rh / 100) * ps;
         if (pv >= pressure * 0.95) break;
         const d = humidityRatioFromPv(pv, pressure);
-        if (d < dMin - 1 || d > safeDMax + 2) continue;
-        const x = toX(d);
-        const y = toY(t, d);
-        pts.push({ x, y, t, d });
+        if (d < dMin - 2 || d > safeDMax + 4) continue;
+        const p = toPoint(t, d);
+        pts.push({ x: p.x, y: p.y, t, d });
       }
       const path =
         pts.length > 1
           ? pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
           : '';
-
-      // Pick clean label position inside the plot near the upper/right edge
-      let labelPt: { x: number; y: number } | null = null;
-      const inBox = pts.filter(
-        (p) =>
-          p.x >= MARGIN.left + 30 &&
-          p.x <= MARGIN.left + PLOT_W - 14 &&
-          p.y >= MARGIN.top + 16 &&
-          p.y <= MARGIN.top + PLOT_H - 16
-      );
-      if (inBox.length > 0) {
-        labelPt = inBox[inBox.length - 1];
-      }
-      return { rh, path, labelPt, pts };
+      return { rh, path, pts };
     });
 
-    // 4. Fog zone polygon (below/right of phi=100% curve)
+    // Exact subpixel RH label placement:
+    // - On d-t (Carrier / ASHRAE): strictly along ONE horizontal line near the top border
+    //   (plus a clean vertical line near the right border for curves exiting the right side).
+    // - On I-d (Ramzin) & t-d (rectangular): strictly along ONE smooth, gently left-tilted guide line
+    //   from the 100% curve at bottom-right up toward the top, eliminating any zigzagging.
+    const labelByRh = new Map<number, { x: number; y: number }>();
+
+    const intersectCurveWithGuide = (
+      pts: { x: number; y: number }[],
+      evalFn: (p: { x: number; y: number }) => number
+    ): { x: number; y: number } | null => {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const fa = evalFn(a);
+        const fb = evalFn(b);
+        if ((fa <= 0 && fb >= 0) || (fa >= 0 && fb <= 0)) {
+          const denom = fb - fa;
+          const frac = Math.abs(denom) > 1e-9 ? -fa / denom : 0.5;
+          const x = a.x + frac * (b.x - a.x);
+          const y = a.y + frac * (b.y - a.y);
+          if (
+            x >= MARGIN.left + 20 &&
+            x <= MARGIN.left + PLOT_W - 16 &&
+            y >= MARGIN.top + 12 &&
+            y <= MARGIN.top + PLOT_H - 12
+          ) {
+            return { x, y };
+          }
+        }
+      }
+      return null;
+    };
+
+    const labelOrder = [100, 80, 60, 50, 40, 30, 20, 10];
+
+    if (isAshrae) {
+      // Strictly horizontal top row at exact d_row corresponding to y = MARGIN.top + 16
+      const yTopRow = MARGIN.top + 16;
+      const dTopRow = safeDMax - ((yTopRow - MARGIN.top) / PLOT_H) * (safeDMax - dMin);
+      const pvTopRow = pvFromHumidityRatio(dTopRow, pressure);
+
+      const xRightCol = MARGIN.left + PLOT_W - 22;
+      const tRightCol = tMin + ((xRightCol - MARGIN.left) / PLOT_W) * (safeTMax - tMin);
+      const psRightCol = saturationVaporPressure(tRightCol);
+
+      const placedTop: { x: number; y: number }[] = [];
+
+      for (const rh of labelOrder) {
+        if (!labeledRhSet.has(rh)) continue;
+        // Exact analytical crossing with the horizontal top line y = yTopRow
+        const psNeeded = pvTopRow / (rh / 100);
+        const tCross = dewPointFromPv(psNeeded);
+        const pTop = toPoint(tCross, dTopRow);
+
+        if (pTop.x >= MARGIN.left + 20 && pTop.x <= MARGIN.left + PLOT_W - 22) {
+          // Only step down slightly (+16px) if physically narrower than pill width (< 29px)
+          const crowded = placedTop.some(
+            (prev) => Math.abs(pTop.x - prev.x) < 29 && Math.abs(pTop.y - prev.y) < 14
+          );
+          if (!crowded) {
+            placedTop.push(pTop);
+            labelByRh.set(rh, pTop);
+          } else {
+            const ySecond = MARGIN.top + 33;
+            const dSecond = safeDMax - ((ySecond - MARGIN.top) / PLOT_H) * (safeDMax - dMin);
+            const tSecond = dewPointFromPv(pvFromHumidityRatio(dSecond, pressure) / (rh / 100));
+            const pSecond = toPoint(tSecond, dSecond);
+            placedTop.push(pSecond);
+            labelByRh.set(rh, pSecond);
+          }
+        } else {
+          // Curve exits the right border -> exact crossing with x = xRightCol
+          const dCross = humidityRatioFromPv((rh / 100) * psRightCol, pressure);
+          const pRight = toPoint(tRightCol, dCross);
+          if (pRight.y >= MARGIN.top + 16 && pRight.y <= MARGIN.top + PLOT_H - 14) {
+            labelByRh.set(rh, pRight);
+          }
+        }
+      }
+    } else {
+      // Smooth, gently left-tilted diagonal guide line on I-d (Ramzin) & t-d (rectangular)
+      const satCurveRaw = rawRhCurves.find((c) => c.rh === 100)!;
+      const xBottom = MARGIN.left + PLOT_W - 26;
+      const satAtRight = intersectCurveWithGuide(satCurveRaw.pts, (p) => p.x - xBottom);
+      const yAnchorBottom = satAtRight ? satAtRight.y : MARGIN.top + PLOT_H * 0.72;
+      const yAnchorTop = MARGIN.top + 18;
+      const xTop = MARGIN.left + PLOT_W - 145; // sleek gentle lean to the left going up
+      const ySpan = Math.max(80, yAnchorBottom - yAnchorTop);
+
+      // Guide line: x_guide(y) linearly leans left from xBottom (at 100%) to xTop (at top)
+      const xGuide = (y: number) => xBottom - ((yAnchorBottom - y) / ySpan) * (xBottom - xTop);
+
+      for (const rh of labelOrder) {
+        if (!labeledRhSet.has(rh)) continue;
+        const curve = rawRhCurves.find((c) => c.rh === rh);
+        if (!curve || curve.pts.length < 2) continue;
+
+        // Exact subpixel intersection with the smooth left-leaning guide line
+        const hit =
+          intersectCurveWithGuide(curve.pts, (p) => p.x - xGuide(p.y)) ??
+          // If a very steep low-RH curve exits the top edge left of xTop, place cleanly along the top edge
+          intersectCurveWithGuide(curve.pts, (p) => p.y - yAnchorTop);
+
+        if (hit) {
+          labelByRh.set(rh, hit);
+        }
+      }
+    }
+
+    const rhCurves = rawRhCurves.map((c) => ({
+      ...c,
+      labelPt: labelByRh.get(c.rh) ?? null,
+    }));
+
+    // 4. Fog zone polygon (φ > 100%)
     const satCurve = rhCurves.find((c) => c.rh === 100)!;
     let fogPath = '';
     if (satCurve.pts.length > 1) {
       const first = satCurve.pts[0];
       const last = satCurve.pts[satCurve.pts.length - 1];
+      const topY = MARGIN.top - 40;
       const bottomY = MARGIN.top + PLOT_H + 40;
+      const leftX = MARGIN.left - 40;
       const rightX = MARGIN.left + PLOT_W + 40;
-      fogPath =
-        satCurve.path +
-        ` L${rightX},${last.y.toFixed(1)} L${rightX},${bottomY} L${first.x.toFixed(1)},${bottomY} Z`;
+
+      if (isAshrae) {
+        // Above & left of the saturation curve (higher d / lower t)
+        fogPath =
+          satCurve.path +
+          ` L${last.x.toFixed(1)},${topY} L${leftX},${topY} L${leftX},${first.y.toFixed(1)} Z`;
+      } else {
+        // Below & right of the saturation curve (higher d / lower t)
+        fogPath =
+          satCurve.path +
+          ` L${rightX},${last.y.toFixed(1)} L${rightX},${bottomY} L${first.x.toFixed(1)},${bottomY} Z`;
+      }
     }
 
     // 5. Isoenthalpy lines I = const
@@ -191,12 +324,10 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
     for (let I = iMinEst; I <= iMaxEst; I += iStep) {
       const tAtMin = tempFromID(I, dMin, cpDry);
       const tAtMax = tempFromID(I, safeDMax, cpDry);
-      const x1 = toX(dMin);
-      const y1 = toY(tAtMin, dMin);
-      const x2 = toX(safeDMax);
-      const y2 = toY(tAtMax, safeDMax);
+      const p1 = toPoint(tAtMin, dMin);
+      const p2 = toPoint(tAtMax, safeDMax);
 
-      // Compute intersection with saturation curve (phi=100%) to place clean diagonal I label below it
+      // Intersection with saturation curve (phi=100%)
       let lo = -60;
       let hi = 90;
       for (let k = 0; k < 40; k++) {
@@ -207,26 +338,69 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
       }
       const tSat = 0.5 * (lo + hi);
       const dSat = saturationHumidityRatio(tSat, pressure);
-      // Offset slightly into fog zone along the isoenthalp direction (d + deltaD)
+      // Offset into fog zone along the isoenthalp (d > dSat)
       const dLbl = dSat + (safeDMax - dMin) * 0.055;
       const tLbl = tempFromID(I, dLbl, cpDry);
-      const lx = toX(dLbl);
-      const ly = toY(tLbl, dLbl);
+      const lp = toPoint(tLbl, dLbl);
       const inside =
-        lx > MARGIN.left + 20 &&
-        lx < MARGIN.left + PLOT_W - 14 &&
-        ly > MARGIN.top + 18 &&
-        ly < MARGIN.top + PLOT_H - 10;
+        lp.x > MARGIN.left + 20 &&
+        lp.x < MARGIN.left + PLOT_W - 14 &&
+        lp.y > MARGIN.top + 16 &&
+        lp.y < MARGIN.top + PLOT_H - 10;
 
       isoenthalps.push({
         I,
-        x1,
-        y1,
-        x2,
-        y2,
-        labelX: inside ? lx : undefined,
-        labelY: inside ? ly : undefined,
+        x1: p1.x,
+        y1: p1.y,
+        x2: p2.x,
+        y2: p2.y,
+        labelX: inside ? lp.x : undefined,
+        labelY: inside ? lp.y : undefined,
       });
+    }
+
+    // 5b. Compute clean rotated Enthalpy axis title inside the fog zone (parallel to tick line, never crossing 100%)
+    const visibleTickPts = isoenthalps
+      .filter((l) => l.labelX !== undefined && l.labelY !== undefined)
+      .map((l) => ({ x: l.labelX!, y: l.labelY! }));
+
+    let enthalpyTitle: { x: number; y: number; angle: number } | null = null;
+    if (visibleTickPts.length >= 2) {
+      const midIdx = Math.floor(visibleTickPts.length * 0.5);
+      const a = visibleTickPts[Math.max(0, midIdx - 1)];
+      const b = visibleTickPts[Math.min(visibleTickPts.length - 1, midIdx + 1)];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 1) {
+        let angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+        if (angle > 90) angle -= 180;
+        if (angle < -90) angle += 180;
+        // Normal pointing deeper into fog zone (up-left in ASHRAE, down-right in Ramzin/t-d)
+        let nx = -dy / len;
+        let ny = dx / len;
+        if (isAshrae) {
+          if (nx > 0) {
+            nx = -nx;
+            ny = -ny;
+          }
+        } else {
+          if (ny < 0) {
+            nx = -nx;
+            ny = -ny;
+          }
+        }
+        const mx = (a.x + b.x) / 2 + nx * 34;
+        const my = (a.y + b.y) / 2 + ny * 34;
+        if (
+          mx > MARGIN.left + 70 &&
+          mx < MARGIN.left + PLOT_W - 70 &&
+          my > MARGIN.top + 35 &&
+          my < MARGIN.top + PLOT_H - 25
+        ) {
+          enthalpyTitle = { x: mx, y: my, angle };
+        }
+      }
     }
 
     // 6. Optional wet-bulb temperature lines
@@ -234,24 +408,39 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
     if (settings.showWetBulbLines) {
       for (let twb = -10; twb <= 40; twb += 5) {
         const dSat = saturationHumidityRatio(twb, pressure);
-        if (dSat > safeDMax + 5) continue;
+        if (dSat > safeDMax + 6) continue;
         const hSat = enthalpyFromTD(twb, dSat, cpDry);
         const hWater = 4.186 * Math.max(twb, 0);
-        // At d = dMin: I(t, dMin) = hSat - hWater*(dSat - dMin)/1000
         const iAtMin = hSat - (hWater * (dSat - dMin)) / 1000;
         const tAtMin = tempFromID(iAtMin, dMin, cpDry);
-        wbLines.push({
-          twb,
-          x1: toX(dMin),
-          y1: toY(tAtMin, dMin),
-          x2: toX(dSat),
-          y2: toY(twb, dSat),
-        });
+        const p1 = toPoint(tAtMin, dMin);
+        const p2 = toPoint(twb, dSat);
+        wbLines.push({ twb, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y });
       }
     }
 
-    return { dTicks, isotherms, rhCurves, fogPath, isoenthalps, wbLines };
-  }, [coords, dMin, safeDMax, tMin, safeTMax, pressure, cpDry, settings.showWetBulbLines]);
+    return {
+      dTicks,
+      tTicks,
+      isotherms,
+      moistureLines,
+      rhCurves,
+      fogPath,
+      isoenthalps,
+      enthalpyTitle,
+      wbLines,
+    };
+  }, [
+    coords,
+    dMin,
+    safeDMax,
+    tMin,
+    safeTMax,
+    pressure,
+    cpDry,
+    settings.showWetBulbLines,
+    isAshrae,
+  ]);
 
   // Fit bounds to all visible processes
   const handleFitToProcesses = () => {
@@ -306,7 +495,6 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
     setCursorState({ x: xPx, y: yPx, state, inFog });
   };
 
-  // Theme palette for SVG
   const pal = darkMode
     ? {
         bg: '#0f172a',
@@ -360,25 +548,42 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
     );
   };
 
+  const chartSubtitle =
+    projection === 'ramzin'
+      ? 'I-d диаграмма Рамзина (косоугольная 135°)'
+      : projection === 'ashrae'
+        ? 'd-t диаграмма Карриера / ASHRAE (t по X, d по Y)'
+        : 't-d диаграмма прямоугольная (d по X, t по Y)';
+
   return (
     <div className="card">
       <div className="card-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <h2 className="card-title">Интерактивная I-d диаграмма</h2>
-          <div className="segmented" role="tablist" aria-label="Режим диаграммы">
+          <h2 className="card-title">Интерактивная диаграмма</h2>
+          <div className="segmented" role="tablist" aria-label="Тип диаграммы">
             <button
               type="button"
               className={projection === 'ramzin' ? 'active' : ''}
               onClick={() => onUpdateSettings({ projection: 'ramzin' })}
+              title="Косоугольная I-d диаграмма Рамзина (135°): d по X, наклонные изоэнтальпы I и восходящие изотермы t"
             >
-              Косоугольная I-d (Рамзин)
+              I-d (Рамзин, 135°)
+            </button>
+            <button
+              type="button"
+              className={projection === 'ashrae' ? 'active' : ''}
+              onClick={() => onUpdateSettings({ projection: 'ashrae' })}
+              title="Психометрическая d-t диаграмма Карриера / ASHRAE (90°): температура t по X, влагосодержание d по Y"
+            >
+              d-t (Карриер / ASHRAE)
             </button>
             <button
               type="button"
               className={projection === 'rectangular' ? 'active' : ''}
               onClick={() => onUpdateSettings({ projection: 'rectangular' })}
+              title="Прямоугольная t-d диаграмма (90°): влагосодержание d по X, температура t по Y"
             >
-              Прямоугольная (d–t)
+              t-d (прямоугольная)
             </button>
           </div>
         </div>
@@ -446,7 +651,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
               </clipPath>
             </defs>
 
-            {/* Plot background */}
+            {/* Plot frame */}
             <rect
               x={MARGIN.left}
               y={MARGIN.top}
@@ -462,21 +667,18 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
               {/* Fog Zone shading */}
               {geometry.fogPath && <path d={geometry.fogPath} fill={pal.fog} />}
 
-              {/* Vertical d = const grid */}
-              {geometry.dTicks.map((d) => {
-                const x = coords.toX(d);
-                return (
-                  <line
-                    key={`d-${d}`}
-                    x1={x}
-                    y1={MARGIN.top}
-                    x2={x}
-                    y2={MARGIN.top + PLOT_H}
-                    stroke={pal.grid}
-                    strokeWidth={1}
-                  />
-                );
-              })}
+              {/* Moisture lines d = const (vertical in ramzin/rectangular, horizontal in ashrae) */}
+              {geometry.moistureLines.map((ml) => (
+                <line
+                  key={`d-${ml.d}`}
+                  x1={isAshrae ? MARGIN.left : ml.x1}
+                  y1={isAshrae ? ml.y1 : MARGIN.top}
+                  x2={isAshrae ? MARGIN.left + PLOT_W : ml.x1}
+                  y2={isAshrae ? ml.y1 : MARGIN.top + PLOT_H}
+                  stroke={pal.grid}
+                  strokeWidth={1}
+                />
+              ))}
 
               {/* Isoenthalpy lines I = const */}
               {geometry.isoenthalps.map((line) => (
@@ -495,8 +697,9 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                       x={line.labelX}
                       y={line.labelY}
                       fill={pal.isoenthalpText}
-                      fontSize={10.5}
-                      fontFamily="JetBrains Mono, monospace"
+                      fontSize={11}
+                      fontWeight={500}
+                      fontFamily="Inter, -apple-system, Segoe UI, sans-serif"
                       textAnchor="middle"
                       dominantBaseline="middle"
                     >
@@ -506,14 +709,14 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                 </g>
               ))}
 
-              {/* Isotherms t = const */}
+              {/* Isotherms t = const (vertical in ashrae, horizontal in rectangular, tilted in ramzin) */}
               {geometry.isotherms.map((iso) => (
                 <line
                   key={`t-${iso.t}`}
-                  x1={iso.x1}
-                  y1={iso.y1}
-                  x2={iso.x2Full}
-                  y2={iso.y2Full}
+                  x1={isAshrae ? iso.x1 : iso.x1}
+                  y1={isAshrae ? MARGIN.top : iso.y1}
+                  x2={isAshrae ? iso.x1 : iso.x2}
+                  y2={isAshrae ? MARGIN.top + PLOT_H : iso.y2}
                   stroke={pal.isotherm}
                   strokeWidth={iso.t === 0 ? 1.4 : 0.9}
                   strokeOpacity={iso.t === 0 ? 0.9 : 0.65}
@@ -542,37 +745,65 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                       d={c.path}
                       fill="none"
                       stroke={c.rh === 100 ? pal.rhSat : pal.rh}
-                      strokeWidth={c.rh === 100 ? 2 : 1.15}
+                      strokeWidth={c.rh === 100 ? 2 : c.rh % 20 === 0 ? 1.2 : 0.95}
                     />
                   )}
                   {c.labelPt && (
-                    <text
-                      x={c.labelPt.x - 4}
-                      y={c.labelPt.y - 4}
-                      fill={pal.rhText}
-                      fontSize={10.5}
-                      fontWeight={c.rh === 100 ? 700 : 500}
-                      fontFamily="JetBrains Mono, monospace"
-                      textAnchor="end"
-                    >
-                      {c.rh}%
-                    </text>
+                    <g transform={`translate(${c.labelPt.x.toFixed(1)},${c.labelPt.y.toFixed(1)})`}>
+                      <rect
+                        x={c.rh === 100 ? -16.5 : -13.5}
+                        y={-7.5}
+                        width={c.rh === 100 ? 33 : 27}
+                        height={15}
+                        rx={3}
+                        fill={pal.plotBg}
+                        fillOpacity={0.92}
+                      />
+                      <text
+                        x={0}
+                        y={0.5}
+                        fill={c.rh === 100 ? pal.rhSat : pal.rhText}
+                        fontSize={10.5}
+                        fontWeight={c.rh === 100 ? 700 : 600}
+                        fontFamily="Arial, Helvetica, sans-serif"
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                      >
+                        {c.rh}%
+                      </text>
+                    </g>
                   )}
                 </g>
               ))}
 
-              {/* Enthalpy axis title inside fog zone */}
-              <text
-                x={MARGIN.left + PLOT_W * 0.72}
-                y={MARGIN.top + PLOT_H - 22}
-                fill={pal.isoenthalpText}
-                fontSize={12}
-                fontWeight={600}
-                textAnchor="middle"
-                opacity={0.85}
-              >
-                Энтальпия I, кДж/кг (область тумана φ &gt; 100%)
-              </text>
+              {/* Enthalpy axis title cleanly placed inside fog zone (parallel to enthalpy scale) */}
+              {geometry.enthalpyTitle ? (
+                <text
+                  x={0}
+                  y={0}
+                  transform={`translate(${geometry.enthalpyTitle.x.toFixed(1)},${geometry.enthalpyTitle.y.toFixed(1)}) rotate(${geometry.enthalpyTitle.angle.toFixed(1)})`}
+                  fill={pal.isoenthalpText}
+                  fontSize={11.5}
+                  fontWeight={600}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  opacity={0.85}
+                >
+                  Энтальпия I, кДж/кг
+                </text>
+              ) : (
+                <text
+                  x={isAshrae ? MARGIN.left + 16 : MARGIN.left + PLOT_W - 16}
+                  y={isAshrae ? MARGIN.top + 22 : MARGIN.top + PLOT_H - 18}
+                  fill={pal.isoenthalpText}
+                  fontSize={11.5}
+                  fontWeight={600}
+                  textAnchor={isAshrae ? 'start' : 'end'}
+                  opacity={0.85}
+                >
+                  Энтальпия I, кДж/кг
+                </text>
+              )}
 
               {/* Crosshair */}
               {cursorState && (
@@ -614,14 +845,12 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                 .map((r) => {
                   const isHi = highlightedId === r.config.id;
                   const strokeW = isHi ? 4 : 2.6;
-                  const x1 = coords.toX(r.startState.d);
-                  const y1 = coords.toY(r.startState.t, r.startState.d);
-                  const x2 = coords.toX(r.endState.d);
-                  const y2 = coords.toY(r.endState.t, r.endState.d);
+                  const p1 = coords.toPoint(r.startState.t, r.startState.d);
+                  const p2 = coords.toPoint(r.endState.t, r.endState.d);
+                  const pf2 = r.flow2State
+                    ? coords.toPoint(r.flow2State.t, r.flow2State.d)
+                    : null;
                   const color = r.config.color;
-
-                  const xFlow2 = r.flow2State ? coords.toX(r.flow2State.d) : 0;
-                  const yFlow2 = r.flow2State ? coords.toY(r.flow2State.t, r.flow2State.d) : 0;
 
                   return (
                     <g
@@ -631,50 +860,48 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                       onMouseLeave={() => onHighlight(null)}
                       onClick={() => onEditProcess(r.config.id)}
                     >
-                      {/* Invisible wider hit target */}
                       <line
-                        x1={x1}
-                        y1={y1}
-                        x2={x2}
-                        y2={y2}
+                        x1={p1.x}
+                        y1={p1.y}
+                        x2={p2.x}
+                        y2={p2.y}
                         stroke="transparent"
                         strokeWidth={14}
                       />
                       <line
-                        x1={x1}
-                        y1={y1}
-                        x2={x2}
-                        y2={y2}
+                        x1={p1.x}
+                        y1={p1.y}
+                        x2={p2.x}
+                        y2={p2.y}
                         stroke={color}
                         strokeWidth={strokeW}
                         strokeLinecap="round"
                       />
-                      {renderArrowHead(x1, y1, x2, y2, color)}
+                      {renderArrowHead(p1.x, p1.y, p2.x, p2.y, color)}
 
-                      {/* Mixing second branch */}
-                      {r.flow2State && (
+                      {pf2 && (
                         <>
                           <line
-                            x1={xFlow2}
-                            y1={yFlow2}
-                            x2={x2}
-                            y2={y2}
+                            x1={pf2.x}
+                            y1={pf2.y}
+                            x2={p2.x}
+                            y2={p2.y}
                             stroke={color}
                             strokeWidth={strokeW}
                             strokeDasharray="6,3"
                             strokeLinecap="round"
                           />
-                          {renderArrowHead(xFlow2, yFlow2, x2, y2, color)}
+                          {renderArrowHead(pf2.x, pf2.y, p2.x, p2.y, color)}
                           <circle
-                            cx={xFlow2}
-                            cy={yFlow2}
+                            cx={pf2.x}
+                            cy={pf2.y}
                             r={isHi ? 6 : 4.5}
                             fill={pal.bg}
                             stroke={color}
                             strokeWidth={2.2}
                           />
                           {settings.showPointNumbers && r.flow2Num !== undefined && (
-                            <g transform={`translate(${xFlow2 + 9}, ${yFlow2 - 10})`}>
+                            <g transform={`translate(${pf2.x + 9}, ${pf2.y - 10})`}>
                               <rect
                                 x={-9}
                                 y={-9}
@@ -701,30 +928,26 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                         </>
                       )}
 
-                      {/* Start point marker */}
                       <circle
-                        cx={x1}
-                        cy={y1}
+                        cx={p1.x}
+                        cy={p1.y}
                         r={isHi ? 6 : 4.5}
                         fill={pal.bg}
                         stroke={color}
                         strokeWidth={2.2}
                       />
-
-                      {/* End point marker */}
                       <circle
-                        cx={x2}
-                        cy={y2}
+                        cx={p2.x}
+                        cy={p2.y}
                         r={isHi ? 6.5 : 5}
                         fill={color}
                         stroke={pal.bg}
                         strokeWidth={1.6}
                       />
 
-                      {/* Point number labels */}
                       {settings.showPointNumbers && (
                         <>
-                          <g transform={`translate(${x1 - 11}, ${y1 - 11})`}>
+                          <g transform={`translate(${p1.x - 11}, ${p1.y - 11})`}>
                             <rect
                               x={-9}
                               y={-9}
@@ -747,15 +970,8 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                               {r.startNum}
                             </text>
                           </g>
-                          <g transform={`translate(${x2 + 12}, ${y2 - 11})`}>
-                            <rect
-                              x={-9}
-                              y={-9}
-                              width={18}
-                              height={16}
-                              rx={4}
-                              fill={color}
-                            />
+                          <g transform={`translate(${p2.x + 12}, ${p2.y - 11})`}>
+                            <rect x={-9} y={-9} width={18} height={16} rx={4} fill={color} />
                             <text
                               x={0}
                               y={2.5}
@@ -779,31 +995,50 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                 })}
             </g>
 
-            {/* Bottom X-axis ticks (d, г/кг) */}
-            {geometry.dTicks.map((d) => {
-              const x = coords.toX(d);
-              return (
-                <g key={`xt-${d}`}>
-                  <line
-                    x1={x}
-                    y1={MARGIN.top + PLOT_H}
-                    x2={x}
-                    y2={MARGIN.top + PLOT_H + 5}
-                    stroke={pal.gridStrong}
-                  />
-                  <text
-                    x={x}
-                    y={MARGIN.top + PLOT_H + 19}
-                    fill={pal.axisText}
-                    fontSize={11.5}
-                    fontFamily="JetBrains Mono, monospace"
-                    textAnchor="middle"
-                  >
-                    {d}
-                  </text>
-                </g>
-              );
-            })}
+            {/* Bottom X-axis ticks */}
+            {isAshrae
+              ? geometry.isotherms.map((iso) => (
+                  <g key={`xt-${iso.t}`}>
+                    <line
+                      x1={iso.x1}
+                      y1={MARGIN.top + PLOT_H}
+                      x2={iso.x1}
+                      y2={MARGIN.top + PLOT_H + 5}
+                      stroke={pal.gridStrong}
+                    />
+                    <text
+                      x={iso.x1}
+                      y={MARGIN.top + PLOT_H + 19}
+                      fill={pal.axisText}
+                      fontSize={11.5}
+                      fontFamily="Inter, -apple-system, Segoe UI, sans-serif"
+                      textAnchor="middle"
+                    >
+                      {iso.t}
+                    </text>
+                  </g>
+                ))
+              : geometry.moistureLines.map((ml) => (
+                  <g key={`xd-${ml.d}`}>
+                    <line
+                      x1={ml.x1}
+                      y1={MARGIN.top + PLOT_H}
+                      x2={ml.x1}
+                      y2={MARGIN.top + PLOT_H + 5}
+                      stroke={pal.gridStrong}
+                    />
+                    <text
+                      x={ml.x1}
+                      y={MARGIN.top + PLOT_H + 19}
+                      fill={pal.axisText}
+                      fontSize={11.5}
+                      fontFamily="Inter, -apple-system, Segoe UI, sans-serif"
+                      textAnchor="middle"
+                    >
+                      {ml.d}
+                    </text>
+                  </g>
+                ))}
             <text
               x={MARGIN.left + PLOT_W / 2}
               y={SVG_H - 14}
@@ -812,34 +1047,58 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
               fontWeight={600}
               textAnchor="middle"
             >
-              Влагосодержание d, г/кг сухого воздуха
+              {isAshrae
+                ? 'Температура по сухому термометру t, °C'
+                : 'Влагосодержание d, г/кг сухого воздуха'}
             </text>
 
-            {/* Left Y-axis ticks (t, °C at d = dMin) */}
-            {geometry.isotherms.map((iso) => {
-              if (iso.y1 < MARGIN.top - 2 || iso.y1 > MARGIN.top + PLOT_H + 2) return null;
-              return (
-                <g key={`yt-${iso.t}`}>
-                  <line
-                    x1={MARGIN.left - 5}
-                    y1={iso.y1}
-                    x2={MARGIN.left}
-                    y2={iso.y1}
-                    stroke={pal.gridStrong}
-                  />
-                  <text
-                    x={MARGIN.left - 10}
-                    y={iso.y1 + 4}
-                    fill={pal.axisText}
-                    fontSize={11.5}
-                    fontFamily="JetBrains Mono, monospace"
-                    textAnchor="end"
-                  >
-                    {iso.t}
-                  </text>
-                </g>
-              );
-            })}
+            {/* Left Y-axis ticks */}
+            {isAshrae
+              ? geometry.moistureLines.map((ml) => (
+                  <g key={`yd-${ml.d}`}>
+                    <line
+                      x1={MARGIN.left - 5}
+                      y1={ml.y1}
+                      x2={MARGIN.left}
+                      y2={ml.y1}
+                      stroke={pal.gridStrong}
+                    />
+                    <text
+                      x={MARGIN.left - 10}
+                      y={ml.y1 + 4}
+                      fill={pal.axisText}
+                      fontSize={11.5}
+                      fontFamily="Inter, -apple-system, Segoe UI, sans-serif"
+                      textAnchor="end"
+                    >
+                      {ml.d}
+                    </text>
+                  </g>
+                ))
+              : geometry.isotherms.map((iso) => {
+                  if (iso.y1 < MARGIN.top - 2 || iso.y1 > MARGIN.top + PLOT_H + 2) return null;
+                  return (
+                    <g key={`yt-${iso.t}`}>
+                      <line
+                        x1={MARGIN.left - 5}
+                        y1={iso.y1}
+                        x2={MARGIN.left}
+                        y2={iso.y1}
+                        stroke={pal.gridStrong}
+                      />
+                      <text
+                        x={MARGIN.left - 10}
+                        y={iso.y1 + 4}
+                        fill={pal.axisText}
+                        fontSize={11.5}
+                        fontFamily="Inter, -apple-system, Segoe UI, sans-serif"
+                        textAnchor="end"
+                      >
+                        {iso.t}
+                      </text>
+                    </g>
+                  );
+                })}
             <text
               x={18}
               y={MARGIN.top + PLOT_H / 2}
@@ -849,15 +1108,19 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
               textAnchor="middle"
               transform={`rotate(-90, 18, ${MARGIN.top + PLOT_H / 2})`}
             >
-              Температура по сухому термометру t, °C
+              {isAshrae
+                ? 'Влагосодержание d, г/кг сухого воздуха'
+                : projection === 'ramzin'
+                  ? 'Энтальпия I (при d=0), кДж/кг  /  Температура t, °C'
+                  : 'Температура по сухому термометру t, °C'}
             </text>
 
             {/* Right-side ticks for tilted Ramzin isotherms (outside plot to avoid RH label overlap) */}
             {projection === 'ramzin' &&
               geometry.isotherms.map((iso) => {
                 if (
-                  iso.y2Full < MARGIN.top + 6 ||
-                  iso.y2Full > MARGIN.top + PLOT_H - 6 ||
+                  iso.y2 < MARGIN.top + 6 ||
+                  iso.y2 > MARGIN.top + PLOT_H - 6 ||
                   iso.t % 10 !== 0
                 ) {
                   return null;
@@ -866,17 +1129,17 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                   <g key={`ytr-${iso.t}`}>
                     <line
                       x1={MARGIN.left + PLOT_W}
-                      y1={iso.y2Full}
+                      y1={iso.y2}
                       x2={MARGIN.left + PLOT_W + 5}
-                      y2={iso.y2Full}
+                      y2={iso.y2}
                       stroke={pal.gridStrong}
                     />
                     <text
                       x={MARGIN.left + PLOT_W + 9}
-                      y={iso.y2Full + 3.5}
+                      y={iso.y2 + 3.5}
                       fill={pal.axisText}
-                      fontSize={10.5}
-                      fontFamily="JetBrains Mono, monospace"
+                      fontSize={11}
+                      fontFamily="Inter, -apple-system, Segoe UI, sans-serif"
                       textAnchor="start"
                     >
                       {iso.t}°C
@@ -888,15 +1151,12 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
             {/* Top bar metadata inside SVG for exported PNG/SVG */}
             <text
               x={MARGIN.left}
-              y={20}
+              y={21}
               fill={pal.axisText}
               fontSize={11.5}
               fontFamily="JetBrains Mono, monospace"
             >
-              {projection === 'ramzin'
-                ? 'I-d диаграмма Рамзина (косоугольная)'
-                : 'Психрометрическая диаграмма (прямоугольная d–t)'}{' '}
-              • Pб = {pressure} Па
+              {chartSubtitle} • Pб = {pressure} Па
             </text>
           </svg>
         </div>

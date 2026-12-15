@@ -182,7 +182,11 @@ export function App() {
             <div className="brand-meta">
               <span className="pill-badge mono">Pб = {settings.pressure} Па</span>
               <span className="pill-badge">
-                {settings.projection === 'ramzin' ? 'Рамзин (косоуг.)' : 'Прямоугольная (d–t)'}
+                {settings.projection === 'ramzin'
+                  ? 'I-d (Рамзин, 135°)'
+                  : settings.projection === 'ashrae'
+                    ? 'd-t (Карриер / ASHRAE)'
+                    : 't-d (прямоугольная)'}
               </span>
             </div>
           </div>

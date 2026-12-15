@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import { pressureFromAltitude } from '../engine/psychrometrics';
 import { DEFAULT_SETTINGS, type ChartSettings } from '../engine/types';
+import { NumberField } from './NumberField';
 
 interface SettingsModalProps {
   settings: ChartSettings;
@@ -36,29 +37,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Нормальное на уровне моря: 101 325 Па (760 мм рт. ст.)
               </span>
             </label>
-            <input
-              type="number"
-              step="100"
+            <NumberField
               min={50000}
               max={120000}
-              className="field-input"
               value={settings.pressure}
-              onChange={(e) =>
-                onChange({ ...settings, pressure: Math.max(50000, Number(e.target.value)) })
-              }
+              onChange={(pressure) => onChange({ ...settings, pressure })}
             />
           </div>
 
           <div className="field-row">
             <label>Пересчитать Pб по высоте над уровнем моря, м</label>
             <div style={{ display: 'flex', gap: 6 }}>
-              <input
-                type="number"
-                step="50"
-                className="field-input"
+              <NumberField
                 style={{ width: 85 }}
                 value={altitude}
-                onChange={(e) => setAltitude(Number(e.target.value))}
+                onChange={setAltitude}
               />
               <button
                 type="button"
@@ -77,14 +70,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 ASHRAE / ГОСТ: 1.006 (в SoftHVAC по умолчанию 1.015)
               </span>
             </label>
-            <input
-              type="number"
-              step="0.001"
+            <NumberField
               min={0.95}
               max={1.1}
-              className="field-input"
               value={settings.cpDry}
-              onChange={(e) => onChange({ ...settings, cpDry: Number(e.target.value) })}
+              onChange={(cpDry) => onChange({ ...settings, cpDry })}
             />
           </div>
 
@@ -94,52 +84,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <div className="field-row">
               <label>t min, °C</label>
-              <input
-                type="number"
-                step="5"
-                className="field-input"
+              <NumberField
                 style={{ width: 82 }}
                 value={settings.tMin}
-                onChange={(e) => onChange({ ...settings, tMin: Number(e.target.value) })}
+                onChange={(tMin) => onChange({ ...settings, tMin })}
               />
             </div>
             <div className="field-row">
               <label>t max, °C</label>
-              <input
-                type="number"
-                step="5"
-                className="field-input"
+              <NumberField
                 style={{ width: 82 }}
                 value={settings.tMax}
-                onChange={(e) => onChange({ ...settings, tMax: Number(e.target.value) })}
+                onChange={(tMax) => onChange({ ...settings, tMax })}
               />
             </div>
             <div className="field-row">
               <label>d min, г/кг</label>
-              <input
-                type="number"
-                step="2"
+              <NumberField
                 min={0}
-                className="field-input"
                 style={{ width: 82 }}
                 value={settings.dMin}
-                onChange={(e) =>
-                  onChange({ ...settings, dMin: Math.max(0, Number(e.target.value)) })
-                }
+                onChange={(dMin) => onChange({ ...settings, dMin })}
               />
             </div>
             <div className="field-row">
               <label>d max, г/кг</label>
-              <input
-                type="number"
-                step="2"
+              <NumberField
                 min={5}
-                className="field-input"
                 style={{ width: 82 }}
                 value={settings.dMax}
-                onChange={(e) =>
-                  onChange({ ...settings, dMax: Math.max(5, Number(e.target.value)) })
-                }
+                onChange={(dMax) => onChange({ ...settings, dMax })}
               />
             </div>
           </div>

@@ -33,6 +33,7 @@ import type {
 } from '../engine/types';
 import { PROCESS_META } from '../engine/types';
 import { fmt } from '../utils/export';
+import { NumberField } from './NumberField';
 
 const COLOR_SWATCHES = [
   '#e53935',
@@ -234,26 +235,20 @@ const PointBlock: React.FC<PointBlockProps> = ({
 
           <div className="field-row">
             <label>Температура t, °C</label>
-            <input
-              type="number"
-              step="0.5"
-              className="field-input"
+            <NumberField
               value={point.t}
-              onChange={(e) => onChange({ ...point, t: Number(e.target.value) })}
+              onChange={(t) => onChange({ ...point, t })}
             />
           </div>
 
           {point.mode === 'rh' && (
             <div className="field-row">
               <label>Относительная влажность φ, %</label>
-              <input
-                type="number"
-                step="1"
+              <NumberField
                 min={0}
                 max={100}
-                className="field-input"
                 value={point.phi}
-                onChange={(e) => onChange({ ...point, phi: Number(e.target.value) })}
+                onChange={(phi) => onChange({ ...point, phi })}
               />
             </div>
           )}
@@ -261,13 +256,10 @@ const PointBlock: React.FC<PointBlockProps> = ({
           {point.mode === 'd' && (
             <div className="field-row">
               <label>Влагосодержание d, г/кг</label>
-              <input
-                type="number"
-                step="0.1"
+              <NumberField
                 min={0}
-                className="field-input"
                 value={point.d}
-                onChange={(e) => onChange({ ...point, d: Number(e.target.value) })}
+                onChange={(d) => onChange({ ...point, d })}
               />
             </div>
           )}
@@ -275,12 +267,9 @@ const PointBlock: React.FC<PointBlockProps> = ({
           {point.mode === 'I' && (
             <div className="field-row">
               <label>Энтальпия I, кДж/кг</label>
-              <input
-                type="number"
-                step="0.5"
-                className="field-input"
+              <NumberField
                 value={point.I}
-                onChange={(e) => onChange({ ...point, I: Number(e.target.value) })}
+                onChange={(I) => onChange({ ...point, I })}
               />
             </div>
           )}
@@ -393,15 +382,10 @@ const PointBlock: React.FC<PointBlockProps> = ({
                 ? 'Расход воздуха L, м³/ч'
                 : 'Массовый расход G, кг/ч'}
             </label>
-            <input
-              type="number"
-              step="50"
+            <NumberField
               min={1}
-              className="field-input"
               value={point.flowValue}
-              onChange={(e) =>
-                onChange({ ...point, flowValue: Math.max(1, Number(e.target.value)) })
-              }
+              onChange={(flowValue) => onChange({ ...point, flowValue: Math.max(1, flowValue) })}
             />
           </div>
         </div>
@@ -509,7 +493,7 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+          <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
             <div className="modal-body">
               <div className="editor-grid">
                 {/* LEFT COLUMN: Start point (or Stream 1 for Mixing) */}
@@ -555,23 +539,17 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                       {draft.heatingEndMode === 'power' ? (
                         <div className="field-row">
                           <label>Мощность нагрева Q, кВт</label>
-                          <input
-                            type="number"
-                            step="0.5"
-                            className="field-input"
+                          <NumberField
                             value={draft.endPower ?? 10}
-                            onChange={(e) => setDraft({ ...draft, endPower: Number(e.target.value) })}
+                            onChange={(endPower) => setDraft({ ...draft, endPower })}
                           />
                         </div>
                       ) : (
                         <div className="field-row">
                           <label>Конечная температура t, °C</label>
-                          <input
-                            type="number"
-                            step="0.5"
-                            className="field-input"
+                          <NumberField
                             value={draft.endTemp ?? 20}
-                            onChange={(e) => setDraft({ ...draft, endTemp: Number(e.target.value) })}
+                            onChange={(endTemp) => setDraft({ ...draft, endTemp })}
                           />
                         </div>
                       )}
@@ -602,23 +580,17 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                       {draft.coolingEndMode === 'power' ? (
                         <div className="field-row">
                           <label>Холодопроизводительность Q, кВт</label>
-                          <input
-                            type="number"
-                            step="0.5"
-                            className="field-input"
+                          <NumberField
                             value={draft.endPower ?? 10}
-                            onChange={(e) => setDraft({ ...draft, endPower: Number(e.target.value) })}
+                            onChange={(endPower) => setDraft({ ...draft, endPower })}
                           />
                         </div>
                       ) : (
                         <div className="field-row">
                           <label>Конечная температура t, °C</label>
-                          <input
-                            type="number"
-                            step="0.5"
-                            className="field-input"
+                          <NumberField
                             value={draft.endTemp ?? 14}
-                            onChange={(e) => setDraft({ ...draft, endTemp: Number(e.target.value) })}
+                            onChange={(endTemp) => setDraft({ ...draft, endTemp })}
                           />
                         </div>
                       )}
@@ -629,12 +601,9 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                             Вода: 9–11 °C • Фреон: 5–7 °C
                           </span>
                         </label>
-                        <input
-                          type="number"
-                          step="0.5"
-                          className="field-input"
+                        <NumberField
                           value={draft.coilTemp ?? 6}
-                          onChange={(e) => setDraft({ ...draft, coilTemp: Number(e.target.value) })}
+                          onChange={(coilTemp) => setDraft({ ...draft, coilTemp })}
                         />
                       </div>
                     </>
@@ -650,12 +619,9 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                             Для поглощения — со знаком минус
                           </span>
                         </label>
-                        <input
-                          type="number"
-                          step="0.5"
-                          className="field-input"
+                        <NumberField
                           value={draft.heatQ ?? 5}
-                          onChange={(e) => setDraft({ ...draft, heatQ: Number(e.target.value) })}
+                          onChange={(heatQ) => setDraft({ ...draft, heatQ })}
                         />
                       </div>
                       <div className="field-row">
@@ -665,12 +631,9 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                             Для поглощения — со знаком минус
                           </span>
                         </label>
-                        <input
-                          type="number"
-                          step="0.2"
-                          className="field-input"
+                        <NumberField
                           value={draft.moistureW ?? 2}
-                          onChange={(e) => setDraft({ ...draft, moistureW: Number(e.target.value) })}
+                          onChange={(moistureW) => setDraft({ ...draft, moistureW })}
                         />
                       </div>
 
@@ -698,12 +661,9 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                       {draft.angularLengthMode === 'temp' && (
                         <div className="field-row">
                           <label>Целевая температура t, °C</label>
-                          <input
-                            type="number"
-                            step="0.5"
-                            className="field-input"
+                          <NumberField
                             value={draft.endTemp ?? 24}
-                            onChange={(e) => setDraft({ ...draft, endTemp: Number(e.target.value) })}
+                            onChange={(endTemp) => setDraft({ ...draft, endTemp })}
                           />
                         </div>
                       )}
@@ -743,40 +703,31 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                       {(draft.steamEndMode === 'rh' || !draft.steamEndMode) && (
                         <div className="field-row">
                           <label>Относительная влажность φ, %</label>
-                          <input
-                            type="number"
-                            step="1"
+                          <NumberField
                             min={1}
                             max={100}
-                            className="field-input"
                             value={draft.endPhi ?? 60}
-                            onChange={(e) => setDraft({ ...draft, endPhi: Number(e.target.value) })}
+                            onChange={(endPhi) => setDraft({ ...draft, endPhi })}
                           />
                         </div>
                       )}
                       {draft.steamEndMode === 'd' && (
                         <div className="field-row">
                           <label>Конечное влагосодержание d, г/кг</label>
-                          <input
-                            type="number"
-                            step="0.2"
+                          <NumberField
                             min={0}
-                            className="field-input"
                             value={draft.endD ?? 9}
-                            onChange={(e) => setDraft({ ...draft, endD: Number(e.target.value) })}
+                            onChange={(endD) => setDraft({ ...draft, endD })}
                           />
                         </div>
                       )}
                       {draft.steamEndMode === 'W' && (
                         <div className="field-row">
                           <label>Выделение пара W, кг/ч</label>
-                          <input
-                            type="number"
-                            step="0.2"
+                          <NumberField
                             min={0}
-                            className="field-input"
                             value={draft.endW ?? 4}
-                            onChange={(e) => setDraft({ ...draft, endW: Number(e.target.value) })}
+                            onChange={(endW) => setDraft({ ...draft, endW })}
                           />
                         </div>
                       )}
@@ -824,52 +775,40 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                       {draft.adiabaticHumEndMode === 'temp' && (
                         <div className="field-row">
                           <label>Конечная температура t, °C</label>
-                          <input
-                            type="number"
-                            step="0.5"
-                            className="field-input"
+                          <NumberField
                             value={draft.endTemp ?? 18}
-                            onChange={(e) => setDraft({ ...draft, endTemp: Number(e.target.value) })}
+                            onChange={(endTemp) => setDraft({ ...draft, endTemp })}
                           />
                         </div>
                       )}
                       {(draft.adiabaticHumEndMode === 'rh' || !draft.adiabaticHumEndMode) && (
                         <div className="field-row">
                           <label>Относительная влажность φ, %</label>
-                          <input
-                            type="number"
-                            step="1"
+                          <NumberField
                             min={1}
                             max={100}
-                            className="field-input"
                             value={draft.endPhi ?? 70}
-                            onChange={(e) => setDraft({ ...draft, endPhi: Number(e.target.value) })}
+                            onChange={(endPhi) => setDraft({ ...draft, endPhi })}
                           />
                         </div>
                       )}
                       {draft.adiabaticHumEndMode === 'd' && (
                         <div className="field-row">
                           <label>Конечное влагосодержание d, г/кг</label>
-                          <input
-                            type="number"
-                            step="0.2"
+                          <NumberField
                             min={0}
-                            className="field-input"
                             value={draft.endD ?? 9}
-                            onChange={(e) => setDraft({ ...draft, endD: Number(e.target.value) })}
+                            onChange={(endD) => setDraft({ ...draft, endD })}
                           />
                         </div>
                       )}
                       {draft.adiabaticHumEndMode === 'W' && (
                         <div className="field-row">
                           <label>Выделение влаги W, кг/ч</label>
-                          <input
-                            type="number"
-                            step="0.2"
+                          <NumberField
                             min={0}
-                            className="field-input"
                             value={draft.endW ?? 3}
-                            onChange={(e) => setDraft({ ...draft, endW: Number(e.target.value) })}
+                            onChange={(endW) => setDraft({ ...draft, endW })}
                           />
                         </div>
                       )}
@@ -909,40 +848,31 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                       {(draft.adiabaticDehumEndMode === 'rh' || !draft.adiabaticDehumEndMode) && (
                         <div className="field-row">
                           <label>Относительная влажность φ, %</label>
-                          <input
-                            type="number"
-                            step="1"
+                          <NumberField
                             min={1}
                             max={100}
-                            className="field-input"
                             value={draft.endPhi ?? 30}
-                            onChange={(e) => setDraft({ ...draft, endPhi: Number(e.target.value) })}
+                            onChange={(endPhi) => setDraft({ ...draft, endPhi })}
                           />
                         </div>
                       )}
                       {draft.adiabaticDehumEndMode === 'd' && (
                         <div className="field-row">
                           <label>Конечное влагосодержание d, г/кг</label>
-                          <input
-                            type="number"
-                            step="0.2"
+                          <NumberField
                             min={0}
-                            className="field-input"
                             value={draft.endD ?? 8}
-                            onChange={(e) => setDraft({ ...draft, endD: Number(e.target.value) })}
+                            onChange={(endD) => setDraft({ ...draft, endD })}
                           />
                         </div>
                       )}
                       {draft.adiabaticDehumEndMode === 'W' && (
                         <div className="field-row">
                           <label>Поглощение влаги W, кг/ч</label>
-                          <input
-                            type="number"
-                            step="0.2"
+                          <NumberField
                             min={0}
-                            className="field-input"
                             value={draft.endW ?? 3}
-                            onChange={(e) => setDraft({ ...draft, endW: Number(e.target.value) })}
+                            onChange={(endW) => setDraft({ ...draft, endW })}
                           />
                         </div>
                       )}
@@ -987,15 +917,12 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
 
                       <div className="field-row">
                         <label>Температура t, °C</label>
-                        <input
-                          type="number"
-                          step="0.5"
-                          className="field-input"
+                        <NumberField
                           value={draft.customEnd.t}
-                          onChange={(e) =>
+                          onChange={(t) =>
                             setDraft({
                               ...draft,
-                              customEnd: { ...draft.customEnd!, t: Number(e.target.value) },
+                              customEnd: { ...draft.customEnd!, t },
                             })
                           }
                         />
@@ -1004,17 +931,14 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                       {draft.customEnd.mode === 'rh' && (
                         <div className="field-row">
                           <label>Относительная влажность φ, %</label>
-                          <input
-                            type="number"
-                            step="1"
+                          <NumberField
                             min={0}
                             max={100}
-                            className="field-input"
                             value={draft.customEnd.phi}
-                            onChange={(e) =>
+                            onChange={(phi) =>
                               setDraft({
                                 ...draft,
-                                customEnd: { ...draft.customEnd!, phi: Number(e.target.value) },
+                                customEnd: { ...draft.customEnd!, phi },
                               })
                             }
                           />
@@ -1023,16 +947,13 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                       {draft.customEnd.mode === 'd' && (
                         <div className="field-row">
                           <label>Влагосодержание d, г/кг</label>
-                          <input
-                            type="number"
-                            step="0.1"
+                          <NumberField
                             min={0}
-                            className="field-input"
                             value={draft.customEnd.d}
-                            onChange={(e) =>
+                            onChange={(d) =>
                               setDraft({
                                 ...draft,
-                                customEnd: { ...draft.customEnd!, d: Number(e.target.value) },
+                                customEnd: { ...draft.customEnd!, d },
                               })
                             }
                           />
@@ -1041,15 +962,12 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                       {draft.customEnd.mode === 'I' && (
                         <div className="field-row">
                           <label>Энтальпия I, кДж/кг</label>
-                          <input
-                            type="number"
-                            step="0.5"
-                            className="field-input"
+                          <NumberField
                             value={draft.customEnd.I}
-                            onChange={(e) =>
+                            onChange={(I) =>
                               setDraft({
                                 ...draft,
-                                customEnd: { ...draft.customEnd!, I: Number(e.target.value) },
+                                customEnd: { ...draft.customEnd!, I },
                               })
                             }
                           />
@@ -1113,16 +1031,11 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                     {draft.type === 'steam' && (
                       <div className="field-row" style={{ marginBottom: 0 }}>
                         <label style={{ flex: '0 0 155px' }}>Температура пара, °C</label>
-                        <input
-                          type="number"
-                          step="5"
+                        <NumberField
                           min={100}
                           max={250}
-                          className="field-input"
                           value={draft.steamTemp ?? 100}
-                          onChange={(e) =>
-                            setDraft({ ...draft, steamTemp: Number(e.target.value) })
-                          }
+                          onChange={(steamTemp) => setDraft({ ...draft, steamTemp })}
                         />
                       </div>
                     )}
