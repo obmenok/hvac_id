@@ -1,7 +1,7 @@
 import { enthalpyFromTD } from '../engine/psychrometrics';
 
 /** Наклон оси: кДж/кг на (г/кг), вычитаемый из I при построении косоугольной диаграммы Рамзина. */
-export const RAMZIN_SKEW = 1.8;
+export const RAMZIN_SKEW = 2.501;
 
 /**
  * Вертикальный диапазон косоугольной диаграммы: ордината y = I − RAMZIN_SKEW·d.
