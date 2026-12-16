@@ -67,7 +67,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <label>
               Удельная теплоёмкость сухого воздуха cр, кДж/(кг·K)
               <span style={{ display: 'block', fontSize: 11.5, color: 'var(--text-muted)' }}>
-                ASHRAE / ГОСТ: 1.006 (в SoftHVAC по умолчанию 1.015)
+                Стандартное значение ASHRAE / ГОСТ: 1.006 кДж/(кг·K)
               </span>
             </label>
             <NumberField

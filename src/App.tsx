@@ -165,7 +165,11 @@ export function App() {
         if (Array.isArray(parsed.processes)) {
           setProcesses(parsed.processes);
           if (parsed.settings) {
-            setSettings({ ...DEFAULT_SETTINGS, ...parsed.settings });
+            setSettings({
+              ...DEFAULT_SETTINGS,
+              ...parsed.settings,
+              projection: parsed.settings.projection === 'ashrae' ? 'ashrae' : 'ramzin',
+            });
           }
         }
       } catch {

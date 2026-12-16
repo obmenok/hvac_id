@@ -132,7 +132,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
                 <>
                   <th>d, г/кг</th>
                   <th>I, кДж/кг</th>
-                  <th>ρ, кг/м³</th>
+                  <th title="Плотность влажного воздуха: ρ = ρ_сух · (1 + d/1000)">ρ, кг/м³</th>
                   <th>Pп, Па</th>
                   <th>Pн, Па</th>
                 </>
@@ -153,7 +153,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
                 <>
                   <th>d, г/кг</th>
                   <th>I, кДж/кг</th>
-                  <th>ρ, кг/м³</th>
+                  <th title="Плотность влажного воздуха: ρ = ρ_сух · (1 + d/1000)">ρ, кг/м³</th>
                   <th>Pп, Па</th>
                   <th>Pн, Па</th>
                 </>

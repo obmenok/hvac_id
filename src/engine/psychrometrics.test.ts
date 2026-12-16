@@ -292,7 +292,7 @@ describe('Диапазон осей диаграммы Рамзина', () => {
 //    Сторонний калькулятор считает G = L·P/(R·T), поэтому его Q выше на 0.5–2.5 %.
 // ---------------------------------------------------------------------------
 describe('Регрессия: эталонный набор из 9 процессов', () => {
-  const refPreset = PROJECT_PRESETS.find((p) => p.id === 'softhvac-reference')!;
+  const refPreset = PROJECT_PRESETS.find((p) => p.id === 'all-processes-demo')!;
   const results = evaluateProcesses(refPreset.processes, S);
 
   it('Нагрев 0 °C 80 % 1000 м³/ч → 20 °C', () => {

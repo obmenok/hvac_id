@@ -319,21 +319,12 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
 
     const isoenthalps: {
       I: number;
-      x1: number;
-      y1: number;
-      x2: number;
-      y2: number;
       path: string;
       labelX?: number;
       labelY?: number;
     }[] = [];
 
     for (let I = iMinEst; I <= iMaxEst; I += iStep) {
-      const tAtMin = tempFromID(I, dMin, cpDry);
-      const tAtMax = tempFromID(I, safeDMax, cpDry);
-      const p1 = toPoint(tAtMin, dMin);
-      const p2 = toPoint(tAtMax, safeDMax);
-
       // Intersection with saturation curve (phi=100%)
       let lo = -60;
       let hi = 90;
@@ -362,10 +353,6 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
 
       isoenthalps.push({
         I,
-        x1: p1.x,
-        y1: p1.y,
-        x2: p2.x,
-        y2: p2.y,
         path,
         labelX: inside ? lp.x : undefined,
         labelY: inside ? lp.y : undefined,
@@ -1111,7 +1098,9 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
             >
               {isAshrae
                 ? 'Влагосодержание d, г/кг сухого воздуха'
-                : 'Энтальпия I (при d=0), кДж/кг  /  Температура t, °C'}
+                : dMin <= 0.01
+                  ? 'Энтальпия I (при d=0), кДж/кг  /  Температура t, °C'
+                  : 'Температура по сухому термометру t, °C'}
             </text>
 
             {/* Right-side ticks for tilted Ramzin isotherms (outside plot to avoid RH label overlap) */}

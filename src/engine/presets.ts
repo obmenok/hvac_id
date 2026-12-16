@@ -173,9 +173,9 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
     ],
   },
   {
-    id: 'softhvac-reference',
-    title: 'Эталонный набор SoftHVAC (все 8 процессов)',
-    subtitle: 'Контрольные точки (Pб = 101325 Па); расход по массе сухого воздуха — Q на 0,5–2,5 % ниже, чем в калькуляторах с G = L·P/(R·T)',
+    id: 'all-processes-demo',
+    title: 'Демонстрационный набор (все 8 процессов)',
+    subtitle: 'Контрольные точки для всех типов обработки воздуха (Pб = 101 325 Па)',
     settings: { dMin: 0, dMax: 24, tMin: -15, tMax: 40 },
     processes: [
       {

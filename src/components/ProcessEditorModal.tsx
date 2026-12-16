@@ -125,14 +125,17 @@ export function createDefaultProcess(
   switch (type) {
     case 'heating':
       return { ...base, heatingEndMode: 'temp', endTemp: Math.round(defaultStart.t + 20), endPower: 10 };
-    case 'cooling':
+    case 'cooling': {
+      const targetT = Math.max(T_MIN_VALID, Math.round(defaultStart.t - 10));
+      const defaultCoil = Math.min(6, Math.round(defaultStart.t - 12));
       return {
         ...base,
         coolingEndMode: 'temp',
-        endTemp: Math.max(10, Math.round(defaultStart.t - 12)),
+        endTemp: Math.max(defaultCoil + 2, targetT),
         endPower: 10,
-        coilTemp: 6,
+        coilTemp: defaultCoil,
       };
+    }
     case 'mixing':
       return {
         ...base,
@@ -159,8 +162,8 @@ export function createDefaultProcess(
       return {
         ...base,
         steamEndMode: 'rh',
-        endPhi: 60,
-        endD: 9,
+        endPhi: Math.min(95, Math.max(60, Math.round(defaultStart.phi + 20))),
+        endD: Number((defaultStart.d + 3).toFixed(1)),
         endW: 4,
         steamTemp: 100,
       };
@@ -168,17 +171,17 @@ export function createDefaultProcess(
       return {
         ...base,
         adiabaticHumEndMode: 'rh',
-        endTemp: 18,
-        endPhi: 70,
-        endD: 9,
+        endTemp: Math.max(T_MIN_VALID, Math.round(defaultStart.t - 5)),
+        endPhi: Math.min(95, Math.max(70, Math.round(defaultStart.phi + 25))),
+        endD: Number((defaultStart.d + 3).toFixed(1)),
         endW: 3,
       };
     case 'adiabatic_dehumidification':
       return {
         ...base,
         adiabaticDehumEndMode: 'rh',
-        endPhi: 30,
-        endD: 8,
+        endPhi: Math.max(10, Math.min(30, Math.round(defaultStart.phi - 20))),
+        endD: Number(Math.max(0.5, defaultStart.d - 3).toFixed(1)),
         endW: 3,
       };
     case 'custom':
@@ -389,7 +392,7 @@ const PointBlock: React.FC<PointBlockProps> = ({
             <label>
               {point.flowMode === 'volumetric'
                 ? 'Расход воздуха L, м³/ч'
-                : 'Массовый расход G, кг/ч'}
+                : 'Массовый расход сухого воздуха G сух., кг/ч'}
             </label>
             <NumberField
               min={1}
