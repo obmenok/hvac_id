@@ -1,5 +1,6 @@
 import {
   CP_VAP,
+  CW_LIQ,
   R_0,
   T_MAX_VALID,
   T_MIN_VALID,
@@ -106,6 +107,8 @@ export function evaluateProcesses(
     let flow2State: AirState | undefined;
     let flow2Num: number | undefined;
     let Q: number | null = null;
+    let Q_sens: number | null = null;
+    let SHR: number | null = null;
     let W: number | null = null;
     let epsilon: number | null = null;
     let coilTemp: number | undefined;
@@ -214,6 +217,12 @@ export function evaluateProcesses(
           Q = (G * (endState.I - startState.I)) / 3600;
           const wVal = (G * (endState.d - startState.d)) / 1000;
           W = Math.abs(wVal) > 1e-4 ? wVal : 0;
+          // Optional condensate enthalpy removal: condensed water leaves at coil/exit temperature
+          if (settings.includeCondensateEnthalpy && wVal < -1e-4) {
+            const tCond = Math.max(0, Math.min(endState.t, endState.t_dp));
+            const qCond = (wVal * CW_LIQ * tCond) / 3600; // negative (heat carried out by condensate)
+            Q -= qCond; // total coil cooling duty is slightly smaller in magnitude because condensate carries sensible enthalpy away
+          }
           if (Math.abs(wVal) > 1e-4) {
             epsilon = (3600 * Q) / wVal;
           }
@@ -491,6 +500,22 @@ export function evaluateProcesses(
       );
     }
 
+    // Compute Sensible Heat (Q_sens) and Sensible Heat Ratio (SHR) when Q is defined
+    if (Q !== null && Math.abs(Q) > 1e-5) {
+      const dRefKg = Math.min(startState.d, endState.d) / 1000;
+      Q_sens = (G * (settings.cpDry + CP_VAP * dRefKg) * (endState.t - startState.t)) / 3600;
+      // SHR is physically meaningful for cooling, heating, angular, and custom processes
+      if (
+        cfg.type === 'cooling' ||
+        cfg.type === 'heating' ||
+        cfg.type === 'angular' ||
+        cfg.type === 'custom'
+      ) {
+        const rawShr = Q_sens / Q;
+        SHR = Number.isFinite(rawShr) ? rawShr : null;
+      }
+    }
+
     const endNum = nextPointNum++;
     const evaluated: EvaluatedProcess = {
       config: cfg,
@@ -501,6 +526,8 @@ export function evaluateProcesses(
       flow2State,
       endState,
       Q,
+      Q_sens,
+      SHR,
       W,
       epsilon,
       coilTemp,

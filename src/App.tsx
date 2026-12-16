@@ -7,6 +7,7 @@ import {
   HelpCircle,
   Moon,
   Plus,
+  Printer,
   Save,
   Settings,
   Sun,
@@ -15,7 +16,12 @@ import {
 } from 'lucide-react';
 import { PROJECT_PRESETS, type ProjectPreset } from './engine/presets';
 import { evaluateProcesses } from './engine/processes';
-import { DEFAULT_SETTINGS, type ChartSettings, type ProcessConfig } from './engine/types';
+import {
+  DEFAULT_SETTINGS,
+  DEFAULT_TOLERANCE_ZONE,
+  type ChartSettings,
+  type ProcessConfig,
+} from './engine/types';
 import { HelpModal } from './components/HelpModal';
 import { PresetsModal } from './components/PresetsModal';
 import { ProcessEditorModal } from './components/ProcessEditorModal';
@@ -38,6 +44,10 @@ function loadInitialState(): { settings: ChartSettings; processes: ProcessConfig
             ...parsed.settings,
             // t-d (прямоугольная) удалена — сохранённое значение переводим на Рамзина
             projection: parsed.settings.projection === 'ashrae' ? 'ashrae' : 'ramzin',
+            toleranceZone: {
+              ...DEFAULT_TOLERANCE_ZONE,
+              ...(parsed.settings.toleranceZone ?? {}),
+            },
           },
           processes: parsed.processes,
         };
@@ -169,6 +179,10 @@ export function App() {
               ...DEFAULT_SETTINGS,
               ...parsed.settings,
               projection: parsed.settings.projection === 'ashrae' ? 'ashrae' : 'ramzin',
+              toleranceZone: {
+                ...DEFAULT_TOLERANCE_ZONE,
+                ...(parsed.settings.toleranceZone ?? {}),
+              },
             });
           }
         }
@@ -182,8 +196,23 @@ export function App() {
 
   return (
     <div className="app-shell">
+      {/* Print-only engineering report header */}
+      <div className="print-only print-header">
+        <div>
+          <h1>Отчёт расчёта процессов обработки воздуха</h1>
+          <p>
+            Барометрическое давление Pб = {settings.pressure} Па • cр = {settings.cpDry} кДж/(кг·K)
+            {settings.includeCondensateEnthalpy ? ' • с учётом энтальпии конденсата' : ''}
+            {settings.toleranceZone?.enabled
+              ? ` • Зона допуска: ${settings.toleranceZone.label} (${settings.toleranceZone.tMin}…${settings.toleranceZone.tMax} °C, ${settings.toleranceZone.phiMin}…${settings.toleranceZone.phiMax} %)`
+              : ''}
+          </p>
+        </div>
+        <span className="mono">{new Date().toLocaleDateString('ru-RU')}</span>
+      </div>
+
       {/* Top Navigation Bar */}
-      <header className="topbar">
+      <header className="topbar no-print">
         <div className="topbar-brand">
           <div className="brand-icon">I-d</div>
           <div>
@@ -211,6 +240,15 @@ export function App() {
           <button type="button" className="btn" onClick={() => setShowHelp(true)}>
             <HelpCircle size={15} />
             Справка
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => window.print()}
+            title="Печать или сохранение полного отчёта с диаграммой в PDF"
+          >
+            <Printer size={15} />
+            Печать / PDF
           </button>
           <button
             type="button"
@@ -254,7 +292,7 @@ export function App() {
         <section className="card">
           <div className="card-header">
             <h2 className="card-title">Процессы обработки воздуха</h2>
-            <div className="card-toolbar">
+            <div className="card-toolbar no-print">
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -267,10 +305,10 @@ export function App() {
                 type="button"
                 className="btn btn-sm"
                 onClick={() => setExpandedTable((v) => !v)}
-                title="Переключить компактный / подробный вид таблицы (30 столбцов)"
+                title="Переключить компактный / подробный вид таблицы"
               >
                 <Table2 size={14} />
-                {expandedTable ? 'Компактная таблица' : 'Все параметры (30 ст.)'}
+                {expandedTable ? 'Компактная таблица' : 'Все параметры'}
               </button>
               <button
                 type="button"
@@ -298,6 +336,7 @@ export function App() {
           <ProcessTable
             evaluated={evaluated}
             expanded={expandedTable}
+            toleranceZone={settings.toleranceZone}
             highlightedId={highlightedId}
             onHighlight={setHighlightedId}
             onAdd={() => setEditorTarget('new')}

@@ -98,7 +98,9 @@ export interface EvaluatedProcess {
   startState: AirState;
   flow2State?: AirState;
   endState: AirState;
-  Q: number | null;       // kW
+  Q: number | null;       // kW (total heat)
+  Q_sens?: number | null; // kW (sensible heat)
+  SHR?: number | null;    // Sensible Heat Ratio (Q_sens / Q)
   W: number | null;       // kg/h
   epsilon: number | null; // kJ/kg
   coilTemp?: number;      // °C
@@ -106,9 +108,19 @@ export interface EvaluatedProcess {
   warnings: string[];
 }
 
+export interface ToleranceZone {
+  enabled: boolean;
+  label: string;
+  tMin: number;
+  tMax: number;
+  phiMin: number;
+  phiMax: number;
+}
+
 export interface ChartSettings {
   pressure: number;       // Pa (default 101325)
   cpDry: number;          // kJ/(kg·K) (default 1.006)
+  includeCondensateEnthalpy?: boolean;
   projection: ChartProjection;
   showPointNumbers: boolean;
   showWetBulbLines: boolean;
@@ -117,11 +129,22 @@ export interface ChartSettings {
   dMax: number;
   tMin: number;
   tMax: number;
+  toleranceZone?: ToleranceZone;
 }
+
+export const DEFAULT_TOLERANCE_ZONE: ToleranceZone = {
+  enabled: false,
+  label: 'Зона комфорта (ГОСТ 30494)',
+  tMin: 20,
+  tMax: 24,
+  phiMin: 30,
+  phiMax: 60,
+};
 
 export const DEFAULT_SETTINGS: ChartSettings = {
   pressure: 101325,
   cpDry: 1.006,
+  includeCondensateEnthalpy: false,
   projection: 'ramzin',
   showPointNumbers: true,
   showWetBulbLines: false,
@@ -130,6 +153,7 @@ export const DEFAULT_SETTINGS: ChartSettings = {
   dMax: 28,
   tMin: -30,
   tMax: 60,
+  toleranceZone: DEFAULT_TOLERANCE_ZONE,
 };
 
 export const PROCESS_META: Record<

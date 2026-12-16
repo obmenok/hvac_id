@@ -10,14 +10,16 @@ import {
   Plus,
   Trash2,
   AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
-import type { EvaluatedProcess } from '../engine/types';
+import type { EvaluatedProcess, ToleranceZone } from '../engine/types';
 import { PROCESS_META } from '../engine/types';
 import { fmt } from '../utils/export';
 
 interface ProcessTableProps {
   evaluated: EvaluatedProcess[];
   expanded: boolean;
+  toleranceZone?: ToleranceZone;
   highlightedId: string | null;
   onHighlight: (id: string | null) => void;
   onAdd: () => void;
@@ -52,6 +54,7 @@ function StackedCell({
 export const ProcessTable: React.FC<ProcessTableProps> = ({
   evaluated,
   expanded,
+  toleranceZone,
   highlightedId,
   onHighlight,
   onAdd,
@@ -95,6 +98,34 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
     }
   }
 
+  // Tolerance zone check on the final visible process end point
+  const visibleProcs = evaluated.filter((r) => r.config.visible);
+  const lastProc = visibleProcs.length > 0 ? visibleProcs[visibleProcs.length - 1] : null;
+  let zoneStatus: { ok: boolean; text: string } | null = null;
+  if (toleranceZone?.enabled && lastProc) {
+    const ztMin = Math.min(toleranceZone.tMin, toleranceZone.tMax);
+    const ztMax = Math.max(toleranceZone.tMin, toleranceZone.tMax);
+    const zpMin = Math.min(toleranceZone.phiMin, toleranceZone.phiMax);
+    const zpMax = Math.max(toleranceZone.phiMin, toleranceZone.phiMax);
+    const es = lastProc.endState;
+    const tOk = es.t >= ztMin - 0.05 && es.t <= ztMax + 0.05;
+    const phiOk = es.phi >= zpMin - 0.1 && es.phi <= zpMax + 0.1;
+    if (tOk && phiOk) {
+      zoneStatus = {
+        ok: true,
+        text: `Точка №${lastProc.endNum} в зоне допуска (${toleranceZone.label})`,
+      };
+    } else {
+      const reasons: string[] = [];
+      if (!tOk) reasons.push(`t = ${fmt(es.t, 1)} °C ∉ [${ztMin}; ${ztMax}]`);
+      if (!phiOk) reasons.push(`φ = ${fmt(es.phi, 1)} % ∉ [${zpMin}; ${zpMax}]`);
+      zoneStatus = {
+        ok: false,
+        text: `Точка №${lastProc.endNum} вне зоны допуска: ${reasons.join(', ')}`,
+      };
+    }
+  }
+
   return (
     <>
       <div className="table-wrap">
@@ -111,10 +142,13 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
               {expanded && (
                 <>
                   <th rowSpan={2}>ε, кДж/кг</th>
+                  <th rowSpan={2} title="Доля явного тепла: SHR = Q_явн / Q_полн">
+                    SHR
+                  </th>
                   <th rowSpan={2}>tх, °C</th>
                 </>
               )}
-              <th rowSpan={2} style={{ width: 132 }}>
+              <th rowSpan={2} className="no-print" style={{ width: 132 }}>
                 Действия
               </th>
             </tr>
@@ -300,12 +334,22 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
                   {expanded && (
                     <>
                       <td className="mono">{fmt(r.epsilon, 0)}</td>
+                      <td
+                        className="mono"
+                        title={
+                          r.Q_sens !== null && r.Q_sens !== undefined
+                            ? `Q явн. = ${fmt(r.Q_sens, 2)} кВт`
+                            : undefined
+                        }
+                      >
+                        {fmt(r.SHR, 2)}
+                      </td>
                       <td className="mono">{fmt(r.coilTemp, 1)}</td>
                     </>
                   )}
 
                   {/* Actions */}
-                  <td className="cell-center">
+                  <td className="cell-center no-print">
                     <div style={{ display: 'inline-flex', gap: 2 }}>
                       <button
                         className="btn btn-icon"
@@ -379,9 +423,17 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
             <span className="metric-value mono">-{fmt(totalDehum, 2)} кг/ч</span>
           </div>
         </div>
-        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-          Всего процессов: <strong>{evaluated.length}</strong>
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          {zoneStatus && (
+            <span className={`zone-badge ${zoneStatus.ok ? 'ok' : 'warn'}`}>
+              {zoneStatus.ok ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
+              {zoneStatus.text}
+            </span>
+          )}
+          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            Всего процессов: <strong>{evaluated.length}</strong>
+          </span>
+        </div>
       </div>
 
       {allWarnings.length > 0 && (

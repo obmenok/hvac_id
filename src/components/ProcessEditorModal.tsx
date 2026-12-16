@@ -1023,6 +1023,11 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                       Q = <strong>{fmt(preview.Q, 2)} кВт</strong>
                     </span>
                   )}
+                  {preview.SHR !== null && preview.SHR !== undefined && draft.type === 'cooling' && (
+                    <span className="mono" title="Доля явного тепла (Sensible Heat Ratio)">
+                      SHR = <strong>{fmt(preview.SHR, 2)}</strong>
+                    </span>
+                  )}
                   {preview.W !== null && (
                     <span className="mono">
                       W = <strong>{fmt(preview.W, 2)} кг/ч</strong>

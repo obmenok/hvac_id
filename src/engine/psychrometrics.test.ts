@@ -417,7 +417,7 @@ describe('Цепочки процессов, режим по мощности, �
     expect(res[1].W!).toBeCloseTo(4, 6);
   });
 
-  it('сухое охлаждение при t_тр ≤ t_х: конденсата нет', () => {
+  it('сухое охлаждение при t_тр ≤ t_х: конденсата нет и SHR = 1', () => {
     const [r] = evaluateProcesses(
       [proc({ type: 'cooling', coolingEndMode: 'temp', endTemp: 15, coilTemp: 6 }, 25, 20)],
       S
@@ -425,5 +425,19 @@ describe('Цепочки процессов, режим по мощности, �
     expect(r.startState.t_dp).toBeLessThan(6);
     expect(r.W).toBe(0);
     expect(r.endState.d).toBeCloseTo(r.startState.d, 9);
+    expect(r.SHR!).toBeCloseTo(1.0, 2);
+  });
+
+  it('охлаждение с осушением: SHR < 1 и учёт энтальпии конденсата уменьшает |Q| на |W|·c_w·t_cond/3600', () => {
+    const p = proc({ type: 'cooling', coolingEndMode: 'temp', endTemp: 14, coilTemp: 6 }, 30, 60);
+    const [base] = evaluateProcesses([p], S);
+    const [withCond] = evaluateProcesses([p], { ...S, includeCondensateEnthalpy: true });
+
+    expect(base.SHR!).toBeGreaterThan(0.4);
+    expect(base.SHR!).toBeLessThan(0.55);
+    const tCond = Math.min(base.endState.t, base.endState.t_dp);
+    const expectedDeltaQ = (Math.abs(base.W!) * 4.186 * tCond) / 3600;
+    expect(withCond.Q! - base.Q!).toBeCloseTo(expectedDeltaQ, 3);
+    expect(Math.abs(withCond.Q!)).toBeLessThan(Math.abs(base.Q!));
   });
 });

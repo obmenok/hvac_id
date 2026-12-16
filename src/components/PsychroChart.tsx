@@ -420,6 +420,53 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
       }
     }
 
+    // 7. Curvilinear Tolerance / Comfort Zone (bounded by true isotherms tMin..tMax & RH curves phiMin..phiMax)
+    let toleranceZoneShape: { path: string; labelX: number; labelY: number; label: string } | null =
+      null;
+    const tz = settings.toleranceZone;
+    if (tz?.enabled) {
+      const ztMin = Math.min(tz.tMin, tz.tMax);
+      const ztMax = Math.max(tz.tMin, tz.tMax);
+      const zpMin = Math.max(0.5, Math.min(100, Math.min(tz.phiMin, tz.phiMax)));
+      const zpMax = Math.max(0.5, Math.min(100, Math.max(tz.phiMin, tz.phiMax)));
+      if (ztMax > ztMin && zpMax > zpMin) {
+        const steps = 24;
+        const ring: { x: number; y: number }[] = [];
+        const ptAt = (t: number, phi: number) => {
+          const pv = (phi / 100) * saturationVaporPressure(t);
+          const d = humidityRatioFromPv(pv, pressure);
+          return toPoint(t, d);
+        };
+        // Side 1: along phiMax from tMin -> tMax
+        for (let i = 0; i <= steps; i++) {
+          ring.push(ptAt(ztMin + ((ztMax - ztMin) * i) / steps, zpMax));
+        }
+        // Side 2: along tMax from phiMax -> phiMin
+        for (let i = 1; i <= 8; i++) {
+          ring.push(ptAt(ztMax, zpMax - ((zpMax - zpMin) * i) / 8));
+        }
+        // Side 3: along phiMin from tMax -> tMin
+        for (let i = 1; i <= steps; i++) {
+          ring.push(ptAt(ztMax - ((ztMax - ztMin) * i) / steps, zpMin));
+        }
+        // Side 4: along tMin from phiMin -> phiMax (closed by Z)
+        for (let i = 1; i < 8; i++) {
+          ring.push(ptAt(ztMin, zpMin + ((zpMax - zpMin) * i) / 8));
+        }
+
+        const path =
+          ring.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ') +
+          ' Z';
+        const center = ptAt((ztMin + ztMax) / 2, (zpMin + zpMax) / 2);
+        toleranceZoneShape = {
+          path,
+          labelX: center.x,
+          labelY: center.y,
+          label: tz.label || 'Зона допуска',
+        };
+      }
+    }
+
     return {
       dTicks,
       tTicks,
@@ -430,6 +477,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
       isoenthalps,
       enthalpyTitle,
       wbLines,
+      toleranceZoneShape,
     };
   }, [
     coords,
@@ -440,6 +488,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
     pressure,
     cpDry,
     settings.showWetBulbLines,
+    settings.toleranceZone,
     isAshrae,
     projection,
   ]);
@@ -557,7 +606,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
 
   return (
     <div className="card">
-      <div className="card-header">
+      <div className="card-header no-print">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <h2 className="card-title">Интерактивная диаграмма</h2>
           <div className="segmented" role="tablist" aria-label="Тип диаграммы">
@@ -581,6 +630,28 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
         </div>
 
         <div className="card-toolbar">
+          <button
+            type="button"
+            className={`btn btn-sm ${settings.toleranceZone?.enabled ? 'btn-primary' : ''}`}
+            onClick={() =>
+              onUpdateSettings({
+                toleranceZone: {
+                  ...(settings.toleranceZone ?? {
+                    enabled: false,
+                    label: 'Зона комфорта (ГОСТ 30494)',
+                    tMin: 20,
+                    tMax: 24,
+                    phiMin: 30,
+                    phiMax: 60,
+                  }),
+                  enabled: !settings.toleranceZone?.enabled,
+                },
+              })
+            }
+            title="Показать/скрыть зону допуска по t и φ (границы настраиваются в Настройках)"
+          >
+            Зона допуска
+          </button>
           <button
             type="button"
             className="btn btn-sm"
@@ -658,6 +729,31 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
             <g clipPath="url(#chart-plot-clip)">
               {/* Fog Zone shading */}
               {geometry.fogPath && <path d={geometry.fogPath} fill={pal.fog} />}
+
+              {/* Curvilinear Tolerance / Comfort Zone */}
+              {geometry.toleranceZoneShape && (
+                <g pointerEvents="none">
+                  <path
+                    d={geometry.toleranceZoneShape.path}
+                    fill={darkMode ? 'rgba(52, 211, 153, 0.16)' : 'rgba(16, 185, 129, 0.15)'}
+                    stroke={darkMode ? '#34d399' : '#059669'}
+                    strokeWidth={1.6}
+                    strokeDasharray="5,3"
+                  />
+                  <text
+                    x={geometry.toleranceZoneShape.labelX}
+                    y={geometry.toleranceZoneShape.labelY}
+                    fill={darkMode ? '#6ee7b7' : '#047857'}
+                    fontSize={10.5}
+                    fontWeight={600}
+                    fontFamily="Inter, -apple-system, Segoe UI, sans-serif"
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                  >
+                    {geometry.toleranceZoneShape.label}
+                  </text>
+                </g>
+              )}
 
               {/* Moisture lines d = const (vertical in ramzin, horizontal in ashrae) */}
               {geometry.moistureLines.map((ml) => (
@@ -1148,7 +1244,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
         </div>
 
         {/* Interactive Cursor HUD */}
-        <div className="cursor-hud">
+        <div className="cursor-hud no-print">
           {cursorState ? (
             <>
               <span style={{ fontWeight: 600, color: 'var(--primary)' }}>
