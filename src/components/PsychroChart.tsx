@@ -1098,9 +1098,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
             >
               {isAshrae
                 ? 'Влагосодержание d, г/кг сухого воздуха'
-                : dMin <= 0.01
-                  ? 'Энтальпия I (при d=0), кДж/кг  /  Температура t, °C'
-                  : 'Температура по сухому термометру t, °C'}
+                : 'Температура по сухому термометру t, °C'}
             </text>
 
             {/* Right-side ticks for tilted Ramzin isotherms (outside plot to avoid RH label overlap) */}
