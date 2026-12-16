@@ -1,105 +1,383 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateProcesses } from './processes';
-import { DEFAULT_SETTINGS, type ProcessConfig } from './types';
+import {
+  R_DRY,
+  T_MAX_VALID,
+  T_MIN_VALID,
+  buildStateFromTD,
+  buildStateFromTPhi,
+  enthalpyFromTD,
+  saturationHumidityRatio,
+  saturationVaporPressure,
+  steamEnthalpy,
+  tempFromID,
+  wetBulbMoistureEnthalpy,
+} from './psychrometrics';
+import { DEFAULT_SETTINGS, type ChartSettings, type ProcessConfig } from './types';
 import { PROJECT_PRESETS } from './presets';
+import {
+  HUMID_AIR_REFERENCE,
+  STEAM_ENTHALPY_REFERENCE,
+  WATER_SATURATION_REFERENCE,
+} from './fixtures/coolpropReference';
+import { RAMZIN_SKEW, ramzinYRange } from '../utils/chartRange';
 
-describe('Psychrometric engine verification against SoftHVAC reference cases', () => {
-  const refPreset = PROJECT_PRESETS.find((p) => p.id === 'softhvac-reference')!;
-  const results = evaluateProcesses(refPreset.processes, DEFAULT_SETTINGS);
+const S = DEFAULT_SETTINGS;
 
-  it('Case 1: Heating 0°C 80% 1000 m³/h -> 20°C', () => {
-    const r = results[0];
-    expect(r.startState.d).toBeCloseTo(3.0, 1);
-    expect(r.startState.I).toBeCloseTo(7.5, 1);
-    expect(r.startState.rho).toBeCloseTo(1.292, 2);
-    expect(r.endState.phi).toBeCloseTo(20.85, 0);
-    expect(r.endState.d).toBeCloseTo(r.startState.d, 3);
-    expect(r.endState.I).toBeCloseTo(27.8, 1);
-    expect(r.endState.L).toBeCloseTo(1073, -1);
-    expect(r.Q!).toBeCloseTo(7.26, 1);
-    expect(r.W).toBeNull();
+function proc(partial: Partial<ProcessConfig> & Pick<ProcessConfig, 'type'>, t: number, phi: number, flow = 1000): ProcessConfig {
+  return {
+    id: 'p',
+    name: 'p',
+    color: '#000',
+    visible: true,
+    start: { mode: 'rh', t, phi, d: 0, I: 0, flowMode: 'volumetric', flowValue: flow },
+    ...partial,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Свойства влажного воздуха против независимого эталона (CoolProp: IAPWS-95 + ASHRAE RP-1485)
+//    Допуски — фактический разброс (см. scripts/gen_coolprop_reference.py) с запасом 1.5–2×.
+// ---------------------------------------------------------------------------
+describe('Свойства влажного воздуха против CoolProp', () => {
+  const rows = HUMID_AIR_REFERENCE.map((r) => ({
+    r,
+    s: buildStateFromTPhi(r.t, r.phi, { ...S, pressure: r.pressure }, 'mass', 1000),
+  }));
+  const worst = (f: (x: (typeof rows)[number]) => number) => Math.max(...rows.map((x) => Math.abs(f(x))));
+
+  it('давление насыщения над водой (IAPWS-95): ≤ 0.01 %', () => {
+    for (const w of WATER_SATURATION_REFERENCE) {
+      expect(Math.abs(saturationVaporPressure(w.t) / w.ps - 1)).toBeLessThan(1e-4);
+    }
   });
 
-  it('Case 2: Cooling with dehumidification 30°C 60% -> 14°C, tx=6°C', () => {
-    const r = results[1];
-    expect(r.startState.d).toBeCloseTo(16.0, 0);
-    expect(r.startState.t_wb).toBeCloseTo(23.8, 0);
-    expect(r.startState.t_dp).toBeCloseTo(21.4, 0);
-    expect(r.endState.d).toBeCloseTo(9.2, 0);
-    expect(r.endState.phi).toBeGreaterThan(91);
-    expect(r.endState.phi).toBeLessThan(95);
-    expect(r.Q!).toBeCloseTo(-11.0, 0);
-    expect(r.W!).toBeCloseTo(-8.0, 0);
+  it('влагосодержание: ≤ 0.7 % (идеальный газ против реального газа с коэффициентом усиления)', () => {
+    expect(worst(({ r, s }) => (s.d / r.d - 1) * 100)).toBeLessThan(0.7);
   });
 
-  it('Case 3: Cooling partial dehumidification 30°C 30% -> 20°C, tx=6°C', () => {
-    const r = results[2];
-    expect(r.startState.d).toBeCloseTo(7.9, 1);
-    expect(r.endState.d).toBeCloseTo(7.05, 1);
-    expect(r.endState.phi).toBeCloseTo(48.5, 0);
-    expect(r.Q!).toBeCloseTo(-4.05, 0);
-    expect(r.W!).toBeCloseTo(-1.0, 1);
+  it('энтальпия при заданном d: ≤ 0.4 кДж/кг', () => {
+    expect(worst(({ r }) => enthalpyFromTD(r.t, r.d, S.cpDry) - r.H)).toBeLessThan(0.4);
   });
 
-  it('Case 4: Mixing (-10°C 80% 1000) + (22°C 40% 2000)', () => {
-    const r = results[3];
-    expect(r.startState.G).toBeCloseTo(1341, -1);
-    expect(r.flow2State!.G).toBeCloseTo(2392, -1);
-    expect(r.endState.G).toBeCloseTo(3733, -1);
-    expect(r.endState.t).toBeCloseTo(10.55, 1);
-    expect(r.endState.d).toBeCloseTo(4.7, 1);
-    expect(r.endState.I).toBeCloseTo(22.4, 1);
-    expect(r.endState.phi).toBeCloseTo(59.2, 0);
+  it('температура мокрого термометра, включая t < 0 (лёд): ≤ 0.03 K', () => {
+    expect(worst(({ r, s }) => s.t_wb - r.twb)).toBeLessThan(0.03);
   });
 
-  it('Case 5: Angular coefficient (18°C 50% 1000), Q=5 kW, W=2 kg/h', () => {
-    const r = results[4];
-    expect(r.epsilon).toBeCloseTo(9000, 0);
-    expect(r.endState.t).toBeCloseTo(28.45, 1);
-    expect(Math.abs(r.endState.t - 28.3)).toBeLessThan(0.2);
-    expect(r.endState.d).toBeCloseTo(8.1, 1);
-    expect(r.endState.I).toBeCloseTo(49.25, 0);
-    expect(r.endState.phi).toBeCloseTo(33.5, 0);
+  it('температура точки росы/инея: ≤ 0.03 K', () => {
+    expect(worst(({ r, s }) => s.t_dp - r.tdp)).toBeLessThan(0.03);
   });
 
-  it('Case 6: Steam humidification (20°C 30% 1000) -> 60%', () => {
-    const r = results[5];
-    expect(r.endState.t).toBeCloseTo(20.64, 1);
-    expect(Math.abs(r.endState.t - 20.5)).toBeLessThan(0.2);
-    expect(r.endState.phi).toBeCloseTo(60, 1);
-    expect(r.endState.d).toBeCloseTo(9.05, 1);
-    expect(r.Q!).toBeCloseTo(4.25, 0);
-    expect(r.W!).toBeCloseTo(5.65, 0);
+  it('плотность сухого воздуха в смеси и влажного воздуха: ≤ 0.2 %, в том числе на высоте 1000 м', () => {
+    expect(worst(({ r, s }) => (s.rho_da / r.rhoDa - 1) * 100)).toBeLessThan(0.2);
+    expect(worst(({ r, s }) => (s.rho / r.rho - 1) * 100)).toBeLessThan(0.2);
   });
 
-  it('Case 7: Adiabatic humidification (25°C 30% 1000) -> 70%', () => {
-    const r = results[6];
-    expect(r.endState.t).toBeCloseTo(17.8, 1);
-    expect(r.endState.d).toBeCloseTo(8.9, 1);
-    expect(r.endState.t_wb).toBeCloseTo(r.startState.t_wb, 1);
-    expect(r.Q!).toBeCloseTo(0.07, 1);
-    expect(r.W!).toBeCloseTo(3.55, 0);
-  });
-
-  it('Case 8: Adiabatic dehumidification (25°C 60% 1000) -> 30%', () => {
-    const r = results[7];
-    expect(r.endState.t).toBeCloseTo(32.1, 1);
-    expect(r.endState.d).toBeCloseTo(8.9, 1);
-    expect(r.endState.t_wb).toBeCloseTo(r.startState.t_wb, 1);
-    expect(r.Q!).toBeCloseTo(-0.08, 1);
-    expect(r.W!).toBeCloseTo(-3.5, 0);
-  });
-
-  it('Case 9: Custom process (10°C 50% 1000) -> (25°C 50%)', () => {
-    const r = results[8];
-    expect(r.endState.d).toBeCloseTo(9.9, 1);
-    expect(r.Q!).toBeCloseTo(10.65, 0);
-    expect(r.W!).toBeCloseTo(7.55, 0);
+  it('энтальпия пара (IAPWS-95): ≤ 1.2 кДж/кг при 100…200 °C и без скачка около 100 °C', () => {
+    for (const st of STEAM_ENTHALPY_REFERENCE) {
+      expect(Math.abs(steamEnthalpy(st.t) - st.h)).toBeLessThan(1.2);
+    }
+    expect(Math.abs(steamEnthalpy(100.02) - steamEnthalpy(99.99))).toBeLessThan(0.1);
   });
 });
 
-describe('Process chains, power mode, and edge cases', () => {
-  it('links end point of one process into start point of next process dynamically', () => {
+// ---------------------------------------------------------------------------
+// 2. Основа расхода: G — масса СУХОГО воздуха
+// ---------------------------------------------------------------------------
+describe('Расход воздуха: массовый расход сухого воздуха', () => {
+  it('G = L·(P − p_v)/(R·T), а не L·P/(R·T)', () => {
+    const s = buildStateFromTPhi(30, 60, S, 'volumetric', 1000);
+    const expected = (1000 * (S.pressure - s.p_v)) / (R_DRY * 303.15);
+    expect(s.G).toBeCloseTo(expected, 6);
+    expect(s.G).toBeLessThan((1000 * S.pressure) / (R_DRY * 303.15) * 0.98);
+  });
+
+  it('прямое и обратное преобразование L ↔ G согласовано, ρ = ρ_сух·(1 + d/1000)', () => {
+    const a = buildStateFromTPhi(25, 60, S, 'volumetric', 1234);
+    const b = buildStateFromTD(a.t, a.d, S, 'mass', a.G);
+    expect(b.L).toBeCloseTo(1234, 6);
+    expect(a.rho).toBeCloseTo(a.rho_da * (1 + a.d / 1000), 9);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3. Инварианты процессов на детерминированной сетке (законы сохранения, замкнутые формулы)
+// ---------------------------------------------------------------------------
+describe('Инварианты процессов', () => {
+  const settings: ChartSettings = S;
+
+  it('все пресеты: Q = G·ΔI/3600, W = G·Δd/1000, φ ≤ 100 %, d ≥ 0, t_вт ≤ t, t_тр ≤ t', () => {
+    for (const pr of PROJECT_PRESETS) {
+      const res = evaluateProcesses(pr.processes, { ...S, ...(pr.settings ?? {}) });
+      for (const r of res) {
+        const G = r.startState.G;
+        if (r.Q !== null) expect(r.Q).toBeCloseTo((G * (r.endState.I - r.startState.I)) / 3600, 9);
+        if (r.W !== null && r.W !== 0) expect(r.W).toBeCloseTo((G * (r.endState.d - r.startState.d)) / 1000, 9);
+        for (const st of [r.startState, r.endState]) {
+          expect(Number.isFinite(st.t) && Number.isFinite(st.d) && Number.isFinite(st.I)).toBe(true);
+          expect(st.phi).toBeLessThanOrEqual(100 + 1e-9);
+          expect(st.d).toBeGreaterThanOrEqual(0);
+          expect(st.t_wb).toBeLessThanOrEqual(st.t + 1e-6);
+          expect(st.t_dp).toBeLessThanOrEqual(st.t + 1e-6);
+        }
+      }
+    }
+  });
+
+  it('нагрев: d = const, Q = G·(cp + 1.86·d)·Δt (замкнутая формула)', () => {
+    for (const [t0, phi, t1] of [[-20, 70, 22], [0, 80, 20], [15, 40, 60]] as const) {
+      const [r] = evaluateProcesses([proc({ type: 'heating', heatingEndMode: 'temp', endTemp: t1 }, t0, phi)], settings);
+      expect(r.endState.d).toBeCloseTo(r.startState.d, 9);
+      const q = (r.startState.G * (settings.cpDry + (1.86 * r.startState.d) / 1000) * (t1 - t0)) / 3600;
+      expect(r.Q!).toBeCloseTo(q, 9);
+    }
+  });
+
+  it('нагрев по мощности — обратная задача к нагреву по температуре', () => {
+    const [a] = evaluateProcesses([proc({ type: 'heating', heatingEndMode: 'temp', endTemp: 35 }, 5, 60)], settings);
+    const [b] = evaluateProcesses([proc({ type: 'heating', heatingEndMode: 'power', endPower: a.Q! }, 5, 60)], settings);
+    expect(b.endState.t).toBeCloseTo(35, 6);
+  });
+
+  it('смешение: баланс массы сухого воздуха, влаги и энтальпии', () => {
+    for (const [l1, l2] of [[1000, 2000], [500, 4000], [3000, 300]] as const) {
+      const [r] = evaluateProcesses(
+        [
+          proc(
+            {
+              type: 'mixing',
+              flow2: { mode: 'rh', t: 22, phi: 40, d: 0, I: 0, flowMode: 'volumetric', flowValue: l2 },
+            },
+            -10,
+            80,
+            l1
+          ),
+        ],
+        settings
+      );
+      const a = r.startState;
+      const b = r.flow2State!;
+      const e = r.endState;
+      expect(e.G).toBeCloseTo(a.G + b.G, 9);
+      expect(e.d).toBeCloseTo((a.G * a.d + b.G * b.d) / e.G, 9);
+      expect(e.I).toBeCloseTo((a.G * a.I + b.G * b.I) / e.G, 9);
+    }
+  });
+
+  it('адиабатные процессы: t_вт сохраняется, ε = энтальпия влаги при t_вт', () => {
+    for (const [t, phi, tgt] of [[25, 30, 70], [30, 20, 60], [18, 40, 80]] as const) {
+      const [r] = evaluateProcesses([proc({ type: 'adiabatic_humidification', adiabaticHumEndMode: 'rh', endPhi: tgt }, t, phi)], settings);
+      expect(r.endState.t_wb).toBeCloseTo(r.startState.t_wb, 2);
+      expect(r.epsilon!).toBeCloseTo(wetBulbMoistureEnthalpy(r.startState.t_wb), 4);
+    }
+    for (const [t, phi, tgt] of [[25, 60, 30], [30, 70, 40]] as const) {
+      const [r] = evaluateProcesses([proc({ type: 'adiabatic_dehumidification', adiabaticDehumEndMode: 'rh', endPhi: tgt }, t, phi)], settings);
+      expect(r.endState.t_wb).toBeCloseTo(r.startState.t_wb, 2);
+    }
+  });
+
+  it('пар: ε = энтальпия пара, Q = W·h_пара/3600', () => {
+    for (const steamTemp of [100, 120, 150]) {
+      const [r] = evaluateProcesses([proc({ type: 'steam', steamEndMode: 'W', endW: 5, steamTemp }, 20, 30)], settings);
+      expect(r.epsilon!).toBeCloseTo(steamEnthalpy(steamTemp), 4);
+      expect(r.Q!).toBeCloseTo((r.W! * steamEnthalpy(steamTemp)) / 3600, 6);
+    }
+  });
+
+  it('охлаждение с осушением: начало, конец и точка поверхности охладителя лежат на одной прямой I–d', () => {
+    let checked = 0;
+    for (const t0 of [26, 30, 35]) for (const phi of [40, 60, 75]) for (const tx of [6, 10]) {
+      for (const te of [tx + 3, tx + 6, t0 - 8]) {
+        const [r] = evaluateProcesses([proc({ type: 'cooling', coolingEndMode: 'temp', endTemp: te, coilTemp: tx }, t0, phi)], settings);
+        if (r.endState.saturated || r.warnings.length > 0 || r.W === 0) continue;
+        const dx = saturationHumidityRatio(tx, settings.pressure);
+        const Ix = enthalpyFromTD(tx, dx, settings.cpDry);
+        const a = r.startState;
+        const e = r.endState;
+        const cross = (e.d - a.d) * (Ix - a.I) - (e.I - a.I) * (dx - a.d);
+        expect(Math.abs(cross)).toBeLessThan(1e-6 * Math.abs((dx - a.d) * (Ix - a.I)) + 1e-9);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(10);
+  });
+
+  it('охлаждение по мощности — обратная задача к охлаждению по температуре', () => {
+    const [a] = evaluateProcesses([proc({ type: 'cooling', coolingEndMode: 'temp', endTemp: 16, coilTemp: 7 }, 30, 55)], settings);
+    const [b] = evaluateProcesses([proc({ type: 'cooling', coolingEndMode: 'power', endPower: -a.Q!, coilTemp: 7 }, 30, 55)], settings);
+    expect(b.endState.t).toBeCloseTo(16, 4);
+    expect(b.endState.d).toBeCloseTo(a.endState.d, 4);
+  });
+
+  it('угловой коэффициент: ε = 3600·Q/W сохраняется при ограничении длины по температуре', () => {
+    const [r] = evaluateProcesses(
+      [proc({ type: 'angular', heatQ: 5, moistureW: 2, angularLengthMode: 'temp', endTemp: 23 }, 18, 50)],
+      settings
+    );
+    expect(r.endState.t).toBeCloseTo(23, 6);
+    expect((3600 * r.Q!) / r.W!).toBeCloseTo(9000, 6);
+  });
+
+  it('tempFromID — обратная функция к enthalpyFromTD', () => {
+    for (const [t, d] of [[-20, 0.5], [0, 3.8], [25, 10], [60, 40]] as const) {
+      expect(tempFromID(enthalpyFromTD(t, d), d)).toBeCloseTo(t, 9);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. Предупреждения и защита от некорректного ввода
+// ---------------------------------------------------------------------------
+describe('Предупреждения и допустимый диапазон', () => {
+  it('температура вне диапазона ограничивается и помечается предупреждением (без NaN/отрицательной плотности)', () => {
+    for (const t of [-300, -273.15, 150, 500]) {
+      const [r] = evaluateProcesses([proc({ type: 'heating', heatingEndMode: 'temp', endTemp: 30 }, t, 50)], S);
+      expect(r.startState.t).toBeGreaterThanOrEqual(T_MIN_VALID);
+      expect(r.startState.t).toBeLessThanOrEqual(T_MAX_VALID);
+      expect(r.startState.rho).toBeGreaterThan(0);
+      expect(Number.isFinite(r.startState.G)).toBe(true);
+      expect(r.warnings.some((w) => w.includes('вне допустимого диапазона'))).toBe(true);
+    }
+  });
+
+  it('охлаждение: луч за кривую насыщения даёт предупреждение, а не молчаливое ограничение', () => {
+    const [r] = evaluateProcesses([proc({ type: 'cooling', coolingEndMode: 'temp', endTemp: 8, coilTemp: 4 }, 20, 90)], S);
+    expect(r.endState.phi).toBeCloseTo(100, 6);
+    expect(r.warnings.length).toBeGreaterThan(0);
+  });
+
+  it('охлаждение: tх не ниже температуры воздуха — предупреждение', () => {
+    const [r] = evaluateProcesses([proc({ type: 'cooling', coolingEndMode: 'temp', endTemp: 10, coilTemp: 20 }, 15, 50)], S);
+    expect(r.warnings.some((w) => w.includes('охлаждение невозможно'))).toBe(true);
+  });
+
+  it('адиабатика: противоположное направление процесса даёт предупреждение', () => {
+    const [a] = evaluateProcesses([proc({ type: 'adiabatic_humidification', adiabaticHumEndMode: 'rh', endPhi: 20 }, 25, 50)], S);
+    expect(a.warnings.some((w) => w.includes('ниже начальной'))).toBe(true);
+    const [b] = evaluateProcesses([proc({ type: 'adiabatic_dehumidification', adiabaticDehumEndMode: 'rh', endPhi: 70 }, 25, 30)], S);
+    expect(b.warnings.some((w) => w.includes('выше начальной'))).toBe(true);
+    const [c] = evaluateProcesses([proc({ type: 'adiabatic_humidification', adiabaticHumEndMode: 'temp', endTemp: 30 }, 25, 30)], S);
+    expect(c.warnings.some((w) => w.includes('выше начальной'))).toBe(true);
+  });
+
+  it('адиабатика при t_вт < 0 помечена как условная', () => {
+    const [r] = evaluateProcesses([proc({ type: 'adiabatic_humidification', adiabaticHumEndMode: 'rh', endPhi: 80 }, 5, 20)], S);
+    expect(r.startState.t_wb).toBeLessThan(0);
+    expect(r.warnings.some((w) => w.includes('t_вт < 0'))).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. Диапазон осей диаграммы Рамзина
+// ---------------------------------------------------------------------------
+describe('Диапазон осей диаграммы Рамзина', () => {
+  it('все физически возможные состояния (φ ≤ 100 %) внутри области осей попадают в рамку', () => {
+    for (const [tMin, tMax, dMin, dMax] of [[-30, 60, 0, 28], [-5, 65, 0, 24], [-40, 65, 0, 16], [-20, 40, 0, 20]] as const) {
+      const { yMin, yMax } = ramzinYRange(tMin, tMax, dMin, dMax, S.cpDry);
+      for (let t = tMin; t <= tMax; t += 1) {
+        for (let d = dMin; d <= dMax; d += 0.5) {
+          if (d > saturationHumidityRatio(t, S.pressure)) continue;
+          const y = enthalpyFromTD(t, d, S.cpDry) - RAMZIN_SKEW * d;
+          expect(y).toBeLessThanOrEqual(yMax);
+          expect(y).toBeGreaterThanOrEqual(yMin);
+        }
+      }
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. Регрессия: эталонный набор (значения сняты со стороннего калькулятора, затем пересчитаны
+//    на основу «масса сухого воздуха»). Это НЕ независимая валидация — её даёт раздел 1.
+//    Сторонний калькулятор считает G = L·P/(R·T), поэтому его Q выше на 0.5–2.5 %.
+// ---------------------------------------------------------------------------
+describe('Регрессия: эталонный набор из 9 процессов', () => {
+  const refPreset = PROJECT_PRESETS.find((p) => p.id === 'softhvac-reference')!;
+  const results = evaluateProcesses(refPreset.processes, S);
+
+  it('Нагрев 0 °C 80 % 1000 м³/ч → 20 °C', () => {
+    const r = results[0];
+    expect(r.startState.d).toBeCloseTo(3.016, 2);
+    expect(r.startState.rho_da).toBeCloseTo(1.286, 3);
+    expect(r.endState.phi).toBeCloseTo(20.9, 1);
+    expect(r.endState.L).toBeCloseTo(1073.2, 0);
+    expect(r.Q!).toBeCloseTo(7.228, 2);
+    expect(r.W).toBeNull();
+  });
+
+  it('Охлаждение с осушением 30 °C 60 % → 14 °C, tх = 6 °C', () => {
+    const r = results[1];
+    expect(r.startState.t_wb).toBeCloseTo(23.81, 1);
+    expect(r.startState.t_dp).toBeCloseTo(21.39, 1);
+    expect(r.endState.d).toBeCloseTo(9.17, 2);
+    expect(r.endState.phi).toBeCloseTo(92.1, 1);
+    expect(r.Q!).toBeCloseTo(-10.704, 2);
+    expect(r.W!).toBeCloseTo(-7.805, 2);
+  });
+
+  it('Охлаждение 30 °C 30 % → 20 °C, tх = 6 °C', () => {
+    const r = results[2];
+    expect(r.endState.d).toBeCloseTo(7.033, 2);
+    expect(r.endState.phi).toBeCloseTo(48.4, 1);
+    expect(r.Q!).toBeCloseTo(-3.979, 2);
+    expect(r.W!).toBeCloseTo(-1.021, 2);
+  });
+
+  it('Смешение (−10 °C 80 % 1000 м³/ч) + (22 °C 40 % 2000 м³/ч)', () => {
+    const r = results[3];
+    expect(r.startState.G).toBeCloseTo(1338.6, 0);
+    expect(r.flow2State!.G).toBeCloseTo(2366.9, 0);
+    expect(r.endState.G).toBeCloseTo(3705.5, 0);
+    expect(r.endState.t).toBeCloseTo(10.512, 2);
+    expect(r.endState.d).toBeCloseTo(4.655, 2);
+    expect(r.endState.phi).toBeCloseTo(59.2, 1);
+  });
+
+  it('Угловой коэффициент (18 °C 50 % 1000 м³/ч), Q = 5 кВт, W = 2 кг/ч', () => {
+    const r = results[4];
+    expect(r.epsilon).toBeCloseTo(9000, 6);
+    expect(r.endState.t).toBeCloseTo(28.554, 2);
+    expect(r.endState.d).toBeCloseTo(8.069, 2);
+    expect(r.endState.phi).toBeCloseTo(33.2, 1);
+  });
+
+  it('Увлажнение паром (20 °C 30 % 1000 м³/ч) → 60 %', () => {
+    const r = results[5];
+    expect(r.endState.t).toBeCloseTo(20.639, 2);
+    expect(r.endState.phi).toBeCloseTo(60, 6);
+    expect(r.Q!).toBeCloseTo(4.227, 2);
+    expect(r.W!).toBeCloseTo(5.687, 2);
+  });
+
+  it('Адиабатное увлажнение (25 °C 30 % 1000 м³/ч) → 70 %', () => {
+    const r = results[6];
+    expect(r.endState.t).toBeCloseTo(17.766, 2);
+    expect(r.endState.d).toBeCloseTo(8.867, 2);
+    expect(r.endState.t_wb).toBeCloseTo(r.startState.t_wb, 2);
+    expect(r.W!).toBeCloseTo(3.488, 2);
+  });
+
+  it('Адиабатное осушение (25 °C 60 % 1000 м³/ч) → 30 %', () => {
+    const r = results[7];
+    expect(r.endState.t).toBeCloseTo(32.114, 2);
+    expect(r.endState.d).toBeCloseTo(8.948, 2);
+    expect(r.endState.t_wb).toBeCloseTo(r.startState.t_wb, 2);
+    expect(r.W!).toBeCloseTo(-3.427, 2);
+  });
+
+  it('Пользовательский процесс (10 °C 50 % 1000 м³/ч) → (25 °C 50 %)', () => {
+    const r = results[8];
+    expect(r.endState.d).toBeCloseTo(9.884, 2);
+    expect(r.Q!).toBeCloseTo(10.571, 2);
+    expect(r.W!).toBeCloseTo(7.548, 2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 7. Цепочки процессов и граничные случаи
+// ---------------------------------------------------------------------------
+describe('Цепочки процессов, режим по мощности, граничные случаи', () => {
+  it('конец одного процесса динамически становится началом следующего', () => {
     const chain: ProcessConfig[] = [
       {
         id: 'p1',
@@ -109,7 +387,7 @@ describe('Process chains, power mode, and edge cases', () => {
         visible: true,
         start: { mode: 'rh', t: 0, phi: 80, d: 3, I: 7.5, flowMode: 'volumetric', flowValue: 1000 },
         heatingEndMode: 'power',
-        endPower: 7.26,
+        endPower: 7.228,
       },
       {
         id: 'p2',
@@ -131,53 +409,21 @@ describe('Process chains, power mode, and edge cases', () => {
         endW: 4,
       },
     ];
-
-    const res = evaluateProcesses(chain, DEFAULT_SETTINGS);
-    expect(res[0].endState.t).toBeCloseTo(20, 0);
+    const res = evaluateProcesses(chain, S);
+    expect(res[0].endState.t).toBeCloseTo(20, 2);
     expect(res[1].startNum).toBe(res[0].endNum);
-    expect(res[1].startState.t).toBeCloseTo(res[0].endState.t, 4);
-    expect(res[1].startState.G).toBeCloseTo(res[0].endState.G, 4);
-    expect(res[1].W!).toBeCloseTo(4, 1);
+    expect(res[1].startState.t).toBeCloseTo(res[0].endState.t, 9);
+    expect(res[1].startState.G).toBeCloseTo(res[0].endState.G, 9);
+    expect(res[1].W!).toBeCloseTo(4, 6);
   });
 
-  it('scales angular coefficient process to target temperature preserving epsilon', () => {
-    const procs: ProcessConfig[] = [
-      {
-        id: 'ang',
-        type: 'angular',
-        name: 'Луч с ограничением t',
-        color: '#f59e0b',
-        visible: true,
-        start: { mode: 'rh', t: 18, phi: 50, d: 6.4, I: 34.5, flowMode: 'volumetric', flowValue: 1000 },
-        heatQ: 5,
-        moistureW: 2,
-        angularLengthMode: 'temp',
-        endTemp: 23,
-      },
-    ];
-    const [r] = evaluateProcesses(procs, DEFAULT_SETTINGS);
-    expect(r.endState.t).toBeCloseTo(23, 1);
-    expect(r.epsilon).toBeCloseTo(9000, 0);
-    expect((3600 * r.Q!) / r.W!).toBeCloseTo(9000, 0);
-  });
-
-  it('handles dry cooling when t_dp <= t_x with zero condensation', () => {
-    const procs: ProcessConfig[] = [
-      {
-        id: 'drycool',
-        type: 'cooling',
-        name: 'Чисто сухое охлаждение',
-        color: '#1e88e5',
-        visible: true,
-        start: { mode: 'rh', t: 25, phi: 20, d: 3.9, I: 35, flowMode: 'volumetric', flowValue: 1000 },
-        coolingEndMode: 'temp',
-        endTemp: 15,
-        coilTemp: 6,
-      },
-    ];
-    const [r] = evaluateProcesses(procs, DEFAULT_SETTINGS);
-    // Dew point of 25°C / 20% is ~0.5°C < tx=6°C -> no condensation!
+  it('сухое охлаждение при t_тр ≤ t_х: конденсата нет', () => {
+    const [r] = evaluateProcesses(
+      [proc({ type: 'cooling', coolingEndMode: 'temp', endTemp: 15, coilTemp: 6 }, 25, 20)],
+      S
+    );
+    expect(r.startState.t_dp).toBeLessThan(6);
     expect(r.W).toBe(0);
-    expect(r.endState.d).toBeCloseTo(r.startState.d, 4);
+    expect(r.endState.d).toBeCloseTo(r.startState.d, 9);
   });
 });

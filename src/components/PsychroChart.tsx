@@ -14,8 +14,10 @@ import {
   saturationHumidityRatio,
   saturationVaporPressure,
   tempFromID,
+  wetBulbMoistureEnthalpy,
 } from '../engine/psychrometrics';
 import type { AirState, ChartSettings, EvaluatedProcess } from '../engine/types';
+import { RAMZIN_SKEW, ramzinYRange } from '../utils/chartRange';
 import { downloadSvgElement, fmt } from '../utils/export';
 
 interface PsychroChartProps {
@@ -32,7 +34,6 @@ const SVG_H = 740;
 const MARGIN = { left: 74, right: 64, top: 34, bottom: 60 };
 const PLOT_W = SVG_W - MARGIN.left - MARGIN.right;
 const PLOT_H = SVG_H - MARGIN.top - MARGIN.bottom;
-const RAMZIN_SKEW = 1.8; // kJ/kg per (g/kg) -> true oblique Ramzin look (upward isotherms, steep isoenthalps)
 
 function niceStep(range: number, targetTicks: number): number {
   const raw = range / Math.max(1, targetTicks);
@@ -66,8 +67,8 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
 
   // Unified coordinate system for all 3 projections
   const coords = useMemo(() => {
-    const yMinRamzin = cpDry * tMin;
-    const yMaxRamzin = cpDry * safeTMax + 10;
+    // Диапазон по вертикали косоугольной диаграммы — по всем четырём углам области (t, d).
+    const { yMin: yMinRamzin, yMax: yMaxRamzin } = ramzinYRange(tMin, safeTMax, dMin, safeDMax, cpDry);
 
     const toPoint = (t: number, d: number): { x: number; y: number } => {
       if (projection === 'ashrae') {
@@ -311,12 +312,27 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
     const iMinEst = Math.floor(enthalpyFromTD(tMin, dMin, cpDry) / 10) * 10 - 10;
     const iMaxEst = Math.ceil(enthalpyFromTD(safeTMax, safeDMax, cpDry) / 10) * 10 + 10;
     const iStep = niceStep(iMaxEst - iMinEst, 22);
+    // Изоэнтальпы и линии t_вт — прямые на I-d диаграмме Рамзина, но в проекциях d-t слегка изогнуты
+    // (до ~1 K на I = 100 кДж/кг), поэтому рисуем их ломаной по точкам.
+    const lineSamples = projection === 'ramzin' ? 1 : 24;
+    const polyline = (
+      pointAt: (k: number) => { x: number; y: number }
+    ): string => {
+      let path = '';
+      for (let k = 0; k <= lineSamples; k++) {
+        const p = pointAt(k / lineSamples);
+        path += `${k === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)} `;
+      }
+      return path.trim();
+    };
+
     const isoenthalps: {
       I: number;
       x1: number;
       y1: number;
       x2: number;
       y2: number;
+      path: string;
       labelX?: number;
       labelY?: number;
     }[] = [];
@@ -348,12 +364,18 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
         lp.y > MARGIN.top + 16 &&
         lp.y < MARGIN.top + PLOT_H - 10;
 
+      const path = polyline((f) => {
+        const d = dMin + (safeDMax - dMin) * f;
+        return toPoint(tempFromID(I, d, cpDry), d);
+      });
+
       isoenthalps.push({
         I,
         x1: p1.x,
         y1: p1.y,
         x2: p2.x,
         y2: p2.y,
+        path,
         labelX: inside ? lp.x : undefined,
         labelY: inside ? lp.y : undefined,
       });
@@ -404,18 +426,19 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
     }
 
     // 6. Optional wet-bulb temperature lines
-    const wbLines: { twb: number; x1: number; y1: number; x2: number; y2: number }[] = [];
+    const wbLines: { twb: number; path: string }[] = [];
     if (settings.showWetBulbLines) {
       for (let twb = -10; twb <= 40; twb += 5) {
         const dSat = saturationHumidityRatio(twb, pressure);
         if (dSat > safeDMax + 6) continue;
         const hSat = enthalpyFromTD(twb, dSat, cpDry);
-        const hWater = 4.186 * Math.max(twb, 0);
-        const iAtMin = hSat - (hWater * (dSat - dMin)) / 1000;
-        const tAtMin = tempFromID(iAtMin, dMin, cpDry);
-        const p1 = toPoint(tAtMin, dMin);
-        const p2 = toPoint(twb, dSat);
-        wbLines.push({ twb, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y });
+        const hWater = wetBulbMoistureEnthalpy(twb);
+        const path = polyline((f) => {
+          const d = dMin + (dSat - dMin) * f;
+          const iAtD = hSat - (hWater * (dSat - d)) / 1000;
+          return toPoint(tempFromID(iAtD, d, cpDry), d);
+        });
+        wbLines.push({ twb, path });
       }
     }
 
@@ -440,6 +463,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
     cpDry,
     settings.showWetBulbLines,
     isAshrae,
+    projection,
   ]);
 
   // Fit bounds to all visible processes
@@ -683,11 +707,9 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
               {/* Isoenthalpy lines I = const */}
               {geometry.isoenthalps.map((line) => (
                 <g key={`i-${line.I}`}>
-                  <line
-                    x1={line.x1}
-                    y1={line.y1}
-                    x2={line.x2}
-                    y2={line.y2}
+                  <path
+                    d={line.path}
+                    fill="none"
                     stroke={pal.isoenthalp}
                     strokeWidth={line.I % 20 === 0 ? 1.2 : 0.8}
                     strokeDasharray={line.I % 20 === 0 ? undefined : '4,3'}
@@ -725,12 +747,10 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
 
               {/* Optional Wet-bulb temperature lines */}
               {geometry.wbLines.map((wb) => (
-                <line
+                <path
                   key={`wb-${wb.twb}`}
-                  x1={wb.x1}
-                  y1={wb.y1}
-                  x2={wb.x2}
-                  y2={wb.y2}
+                  d={wb.path}
+                  fill="none"
                   stroke={pal.wb}
                   strokeWidth={1}
                   strokeDasharray="2,4"

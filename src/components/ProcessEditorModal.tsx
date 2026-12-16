@@ -22,6 +22,7 @@ import {
   Check,
 } from 'lucide-react';
 import { evaluateProcesses } from '../engine/processes';
+import { T_MAX_VALID, T_MIN_VALID } from '../engine/psychrometrics';
 import type {
   ChartSettings,
   EvaluatedProcess,
@@ -69,6 +70,18 @@ function getTypeIcon(type: ProcessType, size = 22) {
   }
 }
 
+/** Стартовые t и φ нового процесса, когда предыдущего процесса, из которого можно продолжить цепочку, нет. */
+const TYPE_DEFAULT_START: Record<ProcessType, { t: number; phi: number }> = {
+  heating: { t: 0, phi: 50 },
+  cooling: { t: 25, phi: 60 },
+  mixing: { t: -10, phi: 80 },
+  angular: { t: 18, phi: 50 },
+  steam: { t: 20, phi: 30 },
+  adiabatic_humidification: { t: 25, phi: 30 },
+  adiabatic_dehumidification: { t: 25, phi: 60 },
+  custom: { t: 10, phi: 50 },
+};
+
 export function createDefaultProcess(
   type: ProcessType,
   existingCount: number,
@@ -91,8 +104,8 @@ export function createDefaultProcess(
       }
     : {
         mode: 'rh',
-        t: type === 'cooling' || type.startsWith('adiabatic') ? 25 : 0,
-        phi: type === 'cooling' || type === 'adiabatic_dehumidification' ? 60 : 50,
+        t: TYPE_DEFAULT_START[type].t,
+        phi: TYPE_DEFAULT_START[type].phi,
         d: 6,
         I: 35,
         flowMode: 'volumetric',
@@ -123,7 +136,6 @@ export function createDefaultProcess(
     case 'mixing':
       return {
         ...base,
-        start: { ...defaultStart, t: -10, phi: 80, flowValue: 1000 },
         flow2: {
           mode: 'rh',
           t: 22,
@@ -138,7 +150,6 @@ export function createDefaultProcess(
     case 'angular':
       return {
         ...base,
-        start: { ...defaultStart, t: 18, phi: 50 },
         heatQ: 5,
         moistureW: 2,
         angularLengthMode: 'none',
@@ -147,7 +158,6 @@ export function createDefaultProcess(
     case 'steam':
       return {
         ...base,
-        start: { ...defaultStart, t: 20, phi: 30 },
         steamEndMode: 'rh',
         endPhi: 60,
         endD: 9,
@@ -157,7 +167,6 @@ export function createDefaultProcess(
     case 'adiabatic_humidification':
       return {
         ...base,
-        start: { ...defaultStart, t: 25, phi: 30 },
         adiabaticHumEndMode: 'rh',
         endTemp: 18,
         endPhi: 70,
@@ -167,7 +176,6 @@ export function createDefaultProcess(
     case 'adiabatic_dehumidification':
       return {
         ...base,
-        start: { ...defaultStart, t: 25, phi: 60 },
         adiabaticDehumEndMode: 'rh',
         endPhi: 30,
         endD: 8,
@@ -176,7 +184,6 @@ export function createDefaultProcess(
     case 'custom':
       return {
         ...base,
-        start: { ...defaultStart, t: 10, phi: 50 },
         customEnd: { mode: 'rh', t: 25, phi: 50, d: 9.9, I: 50.3 },
       };
   }
@@ -236,6 +243,8 @@ const PointBlock: React.FC<PointBlockProps> = ({
           <div className="field-row">
             <label>Температура t, °C</label>
             <NumberField
+              min={T_MIN_VALID}
+              max={T_MAX_VALID}
               value={point.t}
               onChange={(t) => onChange({ ...point, t })}
             />
@@ -548,6 +557,8 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                         <div className="field-row">
                           <label>Конечная температура t, °C</label>
                           <NumberField
+                            min={T_MIN_VALID}
+                            max={T_MAX_VALID}
                             value={draft.endTemp ?? 20}
                             onChange={(endTemp) => setDraft({ ...draft, endTemp })}
                           />
@@ -589,6 +600,8 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                         <div className="field-row">
                           <label>Конечная температура t, °C</label>
                           <NumberField
+                            min={T_MIN_VALID}
+                            max={T_MAX_VALID}
                             value={draft.endTemp ?? 14}
                             onChange={(endTemp) => setDraft({ ...draft, endTemp })}
                           />
@@ -602,6 +615,8 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                           </span>
                         </label>
                         <NumberField
+                          min={T_MIN_VALID}
+                          max={T_MAX_VALID}
                           value={draft.coilTemp ?? 6}
                           onChange={(coilTemp) => setDraft({ ...draft, coilTemp })}
                         />
@@ -662,6 +677,8 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                         <div className="field-row">
                           <label>Целевая температура t, °C</label>
                           <NumberField
+                            min={T_MIN_VALID}
+                            max={T_MAX_VALID}
                             value={draft.endTemp ?? 24}
                             onChange={(endTemp) => setDraft({ ...draft, endTemp })}
                           />
@@ -776,6 +793,8 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                         <div className="field-row">
                           <label>Конечная температура t, °C</label>
                           <NumberField
+                            min={T_MIN_VALID}
+                            max={T_MAX_VALID}
                             value={draft.endTemp ?? 18}
                             onChange={(endTemp) => setDraft({ ...draft, endTemp })}
                           />
@@ -918,6 +937,8 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                       <div className="field-row">
                         <label>Температура t, °C</label>
                         <NumberField
+                          min={T_MIN_VALID}
+                          max={T_MAX_VALID}
                           value={draft.customEnd.t}
                           onChange={(t) =>
                             setDraft({

@@ -80,12 +80,14 @@ export interface AirState {
   phi: number;     // %, relative humidity
   d: number;       // g/kg dry air, humidity ratio
   I: number;       // kJ/kg dry air, specific enthalpy
-  rho: number;     // kg/m³, air density
+  rho: number;     // kg/m³, humid air density (dry air + vapor per m³ of mixture)
+  rho_da: number;  // kg/m³, dry air mass per m³ of mixture: (P - p_v)/(R·T)
   p_v: number;     // Pa, partial vapor pressure
   p_s: number;     // Pa, saturation vapor pressure
-  L: number;       // m³/h, volumetric flow
-  G: number;       // kg/h, mass flow
+  L: number;       // m³/h, volumetric flow of humid air
+  G: number;       // kg/h, mass flow of DRY air (basis of all balances)
   saturated?: boolean;
+  clamped?: boolean; // temperature was outside T_MIN_VALID..T_MAX_VALID and has been limited
 }
 
 export interface EvaluatedProcess {
