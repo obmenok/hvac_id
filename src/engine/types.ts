@@ -10,7 +10,7 @@ export type ProcessType =
 
 export type PointInputMode = 'rh' | 'd' | 'I';
 export type FlowMode = 'volumetric' | 'mass';
-export type ChartProjection = 'ramzin' | 'ashrae' | 'rectangular';
+export type ChartProjection = 'ramzin' | 'ashrae';
 
 export interface PointLink {
   processId: string;

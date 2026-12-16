@@ -79,13 +79,8 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
       }
       // Horizontal X = d (g/kg)
       const x = MARGIN.left + ((d - dMin) / (safeDMax - dMin)) * PLOT_W;
-      if (projection === 'ramzin') {
-        const yv = enthalpyFromTD(t, d, cpDry) - RAMZIN_SKEW * d;
-        const y = MARGIN.top + ((yMaxRamzin - yv) / (yMaxRamzin - yMinRamzin)) * PLOT_H;
-        return { x, y };
-      }
-      // rectangular d-t
-      const y = MARGIN.top + ((safeTMax - t) / (safeTMax - tMin)) * PLOT_H;
+      const yv = enthalpyFromTD(t, d, cpDry) - RAMZIN_SKEW * d;
+      const y = MARGIN.top + ((yMaxRamzin - yv) / (yMaxRamzin - yMinRamzin)) * PLOT_H;
       return { x, y };
     };
 
@@ -96,13 +91,9 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
         return { t, d };
       }
       const d = dMin + ((xPx - MARGIN.left) / PLOT_W) * (safeDMax - dMin);
-      if (projection === 'ramzin') {
-        const yv = yMaxRamzin - ((yPx - MARGIN.top) / PLOT_H) * (yMaxRamzin - yMinRamzin);
-        const I = yv + RAMZIN_SKEW * d;
-        const t = tempFromID(I, d, cpDry);
-        return { t, d };
-      }
-      const t = safeTMax - ((yPx - MARGIN.top) / PLOT_H) * (safeTMax - tMin);
+      const yv = yMaxRamzin - ((yPx - MARGIN.top) / PLOT_H) * (yMaxRamzin - yMinRamzin);
+      const I = yv + RAMZIN_SKEW * d;
+      const t = tempFromID(I, d, cpDry);
       return { t, d };
     };
 
@@ -172,7 +163,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
     // Exact subpixel RH label placement:
     // - On d-t (Carrier / ASHRAE): strictly along ONE horizontal line near the top border
     //   (plus a clean vertical line near the right border for curves exiting the right side).
-    // - On I-d (Ramzin) & t-d (rectangular): strictly along ONE smooth, gently left-tilted guide line
+    // - On I-d (Ramzin): strictly along ONE smooth, gently left-tilted guide line
     //   from the 100% curve at bottom-right up toward the top, eliminating any zigzagging.
     const labelByRh = new Map<number, { x: number; y: number }>();
 
@@ -250,7 +241,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
         }
       }
     } else {
-      // Smooth, gently left-tilted diagonal guide line on I-d (Ramzin) & t-d (rectangular)
+      // Smooth, gently left-tilted diagonal guide line on I-d (Ramzin)
       const satCurveRaw = rawRhCurves.find((c) => c.rh === 100)!;
       const xBottom = MARGIN.left + PLOT_W - 26;
       const satAtRight = intersectCurveWithGuide(satCurveRaw.pts, (p) => p.x - xBottom);
@@ -575,9 +566,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
   const chartSubtitle =
     projection === 'ramzin'
       ? 'I-d диаграмма Рамзина (косоугольная 135°)'
-      : projection === 'ashrae'
-        ? 'd-t диаграмма Карриера / ASHRAE (t по X, d по Y)'
-        : 't-d диаграмма прямоугольная (d по X, t по Y)';
+      : 'd-t диаграмма Карриера / ASHRAE (t по X, d по Y)';
 
   return (
     <div className="card">
@@ -600,14 +589,6 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
               title="Психометрическая d-t диаграмма Карриера / ASHRAE (90°): температура t по X, влагосодержание d по Y"
             >
               d-t (Карриер / ASHRAE)
-            </button>
-            <button
-              type="button"
-              className={projection === 'rectangular' ? 'active' : ''}
-              onClick={() => onUpdateSettings({ projection: 'rectangular' })}
-              title="Прямоугольная t-d диаграмма (90°): влагосодержание d по X, температура t по Y"
-            >
-              t-d (прямоугольная)
             </button>
           </div>
         </div>
@@ -691,7 +672,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
               {/* Fog Zone shading */}
               {geometry.fogPath && <path d={geometry.fogPath} fill={pal.fog} />}
 
-              {/* Moisture lines d = const (vertical in ramzin/rectangular, horizontal in ashrae) */}
+              {/* Moisture lines d = const (vertical in ramzin, horizontal in ashrae) */}
               {geometry.moistureLines.map((ml) => (
                 <line
                   key={`d-${ml.d}`}
@@ -731,7 +712,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                 </g>
               ))}
 
-              {/* Isotherms t = const (vertical in ashrae, horizontal in rectangular, tilted in ramzin) */}
+              {/* Isotherms t = const (vertical in ashrae, tilted in ramzin) */}
               {geometry.isotherms.map((iso) => (
                 <line
                   key={`t-${iso.t}`}
@@ -1130,9 +1111,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
             >
               {isAshrae
                 ? 'Влагосодержание d, г/кг сухого воздуха'
-                : projection === 'ramzin'
-                  ? 'Энтальпия I (при d=0), кДж/кг  /  Температура t, °C'
-                  : 'Температура по сухому термометру t, °C'}
+                : 'Энтальпия I (при d=0), кДж/кг  /  Температура t, °C'}
             </text>
 
             {/* Right-side ticks for tilted Ramzin isotherms (outside plot to avoid RH label overlap) */}
