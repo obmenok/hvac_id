@@ -1,7 +1,8 @@
 import {
-  CW_LIQ,
   CP_VAP,
   R_0,
+  T_MAX_VALID,
+  T_MIN_VALID,
   buildStateFromTD,
   buildStateFromTI,
   buildStateFromTPhi,
@@ -12,7 +13,9 @@ import {
   saturationVaporPressure,
   solveDOnRayAtTemp,
   solveTempOnRayAtPhi,
+  steamEnthalpy,
   tempFromID,
+  wetBulbMoistureEnthalpy,
 } from './psychrometrics';
 import type {
   AirState,
@@ -134,6 +137,11 @@ export function evaluateProcesses(
           const dx = saturationHumidityRatio(tx, settings.pressure);
           const Ix = enthalpyFromTD(tx, dx, settings.cpDry);
           const hasCondensation = startState.d > dx + 1e-4;
+          if (tx >= startState.t) {
+            warnings.push(
+              `tх = ${tx.toFixed(1)} °C не ниже температуры воздуха на входе (${startState.t.toFixed(1)} °C) — охлаждение невозможно.`
+            );
+          }
 
           if (mode === 'temp') {
             const tEnd = cfg.endTemp ?? Math.max(tx + 2, startState.t - 10);
@@ -163,6 +171,11 @@ export function evaluateProcesses(
                   settings.cpDry
                 );
                 endState = buildStateFromTD(tEnd, dEnd, settings, 'mass', G);
+                if (endState.saturated) {
+                  warnings.push(
+                    'Луч процесса к поверхности охладителя пересекает кривую насыщения — конечная точка ограничена φ = 100 %.'
+                  );
+                }
               }
             }
           } else {
@@ -293,8 +306,8 @@ export function evaluateProcesses(
         case 'steam': {
           const mode = cfg.steamEndMode ?? 'rh';
           const steamT = cfg.steamTemp ?? 100;
-          // Saturated steam at 100°C: h = 2675.6 kJ/kg; superheated: 2501 + 1.86*t
-          const hSteam = Math.abs(steamT - 100) < 0.01 ? 2675.6 : R_0 + CP_VAP * steamT;
+          // Энтальпия пара при атмосферном давлении (IAPWS-95): 2675.6 кДж/кг при 100 °C
+          const hSteam = steamEnthalpy(steamT);
 
           if (mode === 'rh') {
             const targetPhi = Math.min(100, Math.max(1, cfg.endPhi ?? 60));
@@ -340,11 +353,17 @@ export function evaluateProcesses(
 
         case 'adiabatic_humidification': {
           const mode = cfg.adiabaticHumEndMode ?? 'rh';
-          // Adiabatic humidification follows constant wet-bulb temperature: dI/dd = cw * max(twb, 0)
-          const hWater = CW_LIQ * Math.max(startState.t_wb, 0);
+          // Adiabatic humidification follows constant wet-bulb temperature: dI/dd = h_w(t_wb)
+          const hWater = wetBulbMoistureEnthalpy(startState.t_wb);
+          if (startState.t_wb < 0) {
+            warnings.push('t_вт < 0 °C: при адиабатном процессе вода замерзает — расчёт условный (лёд).');
+          }
 
           if (mode === 'temp') {
             const tEnd = cfg.endTemp ?? Math.max(startState.t_wb, startState.t - 5);
+            if (tEnd > startState.t) {
+              warnings.push('Конечная температура выше начальной для процесса адиабатного увлажнения.');
+            }
             if (tEnd < startState.t_wb) {
               warnings.push(
                 `Конечная температура ниже температуры мокрого термометра (${startState.t_wb.toFixed(1)} °C) — точка ограничена насыщением.`
@@ -363,6 +382,9 @@ export function evaluateProcesses(
             }
           } else if (mode === 'rh') {
             const targetPhi = Math.min(100, Math.max(1, cfg.endPhi ?? 70));
+            if (targetPhi < startState.phi) {
+              warnings.push('Конечная влажность ниже начальной для процесса адиабатного увлажнения.');
+            }
             const tEnd = solveTempOnRayAtPhi(
               startState.I,
               startState.d,
@@ -404,10 +426,16 @@ export function evaluateProcesses(
 
         case 'adiabatic_dehumidification': {
           const mode = cfg.adiabaticDehumEndMode ?? 'rh';
-          const hWater = CW_LIQ * Math.max(startState.t_wb, 0);
+          const hWater = wetBulbMoistureEnthalpy(startState.t_wb);
+          if (startState.t_wb < 0) {
+            warnings.push('t_вт < 0 °C: расчёт адиабатного осушения условный (лёд).');
+          }
 
           if (mode === 'rh') {
             const targetPhi = Math.min(100, Math.max(1, cfg.endPhi ?? 30));
+            if (targetPhi > startState.phi) {
+              warnings.push('Конечная влажность выше начальной для процесса адиабатного осушения.');
+            }
             const tEnd = solveTempOnRayAtPhi(
               startState.I,
               startState.d,
@@ -455,6 +483,12 @@ export function evaluateProcesses(
       }
     } catch (e) {
       error = e instanceof Error ? e.message : 'Ошибка расчёта процесса';
+    }
+
+    if (startState.clamped || endState.clamped || flow2State?.clamped) {
+      warnings.push(
+        `Температура вне допустимого диапазона ${T_MIN_VALID}…${T_MAX_VALID} °C — значение ограничено.`
+      );
     }
 
     const endNum = nextPointNum++;

@@ -138,7 +138,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
                 </>
               )}
               <th>L, м³/ч</th>
-              {expanded && <th>G, кг/ч</th>}
+              {expanded && <th title="Массовый расход сухого воздуха">G сух., кг/ч</th>}
 
               <th>№</th>
               <th>t, °C</th>
@@ -159,7 +159,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
                 </>
               )}
               <th>L, м³/ч</th>
-              {expanded && <th>G, кг/ч</th>}
+              {expanded && <th title="Массовый расход сухого воздуха">G сух., кг/ч</th>}
             </tr>
           </thead>
           <tbody>

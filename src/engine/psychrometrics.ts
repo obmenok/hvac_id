@@ -5,6 +5,34 @@ export const R_0 = 2501.0;    // kJ/kg, latent heat of vaporization at 0°C
 export const CP_VAP = 1.86;   // kJ/(kg·K), specific heat of water vapor
 export const CW_LIQ = 4.186;  // kJ/(kg·K), specific heat of liquid water
 export const MOLAR_RATIO = 621.98; // g/kg
+export const H_FUSION = 333.4; // kJ/kg, latent heat of fusion of ice at 0°C
+export const CP_ICE = 2.1;     // kJ/(kg·K), specific heat of ice
+
+/**
+ * Допустимый диапазон температур расчёта (°C).
+ * Нижняя граница — предел поиска мокрого термометра и формулы давления над льдом,
+ * верхняя — ниже температуры кипения при нормальном давлении, где d стремится к бесконечности.
+ */
+export const T_MIN_VALID = -60;
+export const T_MAX_VALID = 95;
+
+/**
+ * Энтальпия насыщенного/перегретого водяного пара при атмосферном давлении (кДж/кг),
+ * отсчёт от жидкой воды при 0 °C. Линейная аппроксимация по IAPWS-95:
+ * h = 2675.6 + 2.0·(t − 100), погрешность < 1 кДж/кг в диапазоне 100…200 °C.
+ * Пар холоднее 100 °C при атмосферном давлении конденсируется, поэтому t ограничена снизу.
+ */
+export function steamEnthalpy(steamTemp: number): number {
+  return 2675.6 + 2.0 * (Math.max(100, steamTemp) - 100);
+}
+
+/**
+ * Энтальпия влаги (кДж/кг), подводимой/отводимой в процессе с постоянной температурой
+ * мокрого термометра: вода при t_вт (t_вт ≥ 0) или лёд при t_вт (t_вт < 0).
+ */
+export function wetBulbMoistureEnthalpy(twb: number): number {
+  return twb >= 0 ? CW_LIQ * twb : -H_FUSION + CP_ICE * twb;
+}
 
 /**
  * Atmospheric pressure (Pa) from elevation above sea level (m)
@@ -73,10 +101,19 @@ export function humidityRatioFromTI(t: number, I: number, cpDry = 1.006): number
 }
 
 /**
- * Air density rho (kg/m³) — ideal gas formula matching SoftHVAC & HVAC engineering standards.
+ * Плотность сухого воздуха в смеси ρ_сух (кг сухого воздуха на м³ влажного воздуха):
+ * (P − p_v) / (R·T). Именно она связывает объёмный расход L и массовый расход G
+ * сухого воздуха, на котором построены все балансы (I — кДж/кг сухого воздуха).
  */
-export function airDensity(t: number, pressure: number): number {
-  return pressure / (R_DRY * (t + 273.15));
+export function dryAirDensity(t: number, pv: number, pressure: number): number {
+  return (pressure - pv) / (R_DRY * (t + 273.15));
+}
+
+/**
+ * Плотность влажного воздуха ρ (кг/м³): ρ_сух · (1 + d/1000).
+ */
+export function humidAirDensity(t: number, pv: number, d: number, pressure: number): number {
+  return dryAirDensity(t, pv, pressure) * (1 + d / 1000.0);
 }
 
 /**
@@ -99,7 +136,9 @@ export function dewPointFromPv(pv: number): number {
 
 /**
  * Thermodynamic wet-bulb temperature t_wb (°C) via adiabatic saturation energy balance:
- * I(t, d) = I(t_wb, d_s(t_wb)) - c_w * max(t_wb, 0) * (d_s(t_wb) - d) / 1000
+ * I(t, d) = I(t_wb, d_s(t_wb)) - h_w(t_wb) * (d_s(t_wb) - d) / 1000
+ * где h_w — энтальпия испаряемой влаги: вода (c_w·t_вт) при t_вт ≥ 0 и лёд
+ * (−333.4 + 2.1·t_вт) при t_вт < 0 (мокрый термометр, покрытый льдом).
  */
 export function wetBulbTemperature(
   t: number,
@@ -108,25 +147,33 @@ export function wetBulbTemperature(
   cpDry = 1.006
 ): number {
   const h = enthalpyFromTD(t, d, cpDry);
-  let lo = -60;
-  let hi = Math.min(t + 1, 95);
 
-  for (let i = 0; i < 64; i++) {
-    const mid = 0.5 * (lo + hi);
-    const ps = saturationVaporPressure(mid);
-    if (ps >= pressure * 0.98) {
-      hi = mid;
-      continue;
-    }
+  // Правая часть баланса при пробной температуре мокрого термометра tw; null — за пределом насыщения.
+  const hSatAt = (tw: number): number | null => {
+    const ps = saturationVaporPressure(tw);
+    if (ps >= pressure * 0.98) return null;
     const ds = humidityRatioFromPv(ps, pressure);
-    const hSat = enthalpyFromTD(mid, ds, cpDry) - CW_LIQ * Math.max(mid, 0) * ((ds - d) / 1000.0);
-    if (hSat < h) {
-      lo = mid;
-    } else {
-      hi = mid;
+    return enthalpyFromTD(tw, ds, cpDry) - wetBulbMoistureEnthalpy(tw) * ((ds - d) / 1000.0);
+  };
+  const bisect = (lo: number, hi: number): number => {
+    for (let i = 0; i < 64; i++) {
+      const mid = 0.5 * (lo + hi);
+      const hs = hSatAt(mid);
+      if (hs !== null && hs < h) lo = mid;
+      else hi = mid;
     }
+    return 0.5 * (lo + hi);
+  };
+
+  // На границе вода/лёд (t_вт = 0) баланс имеет скачок на H_FUSION·(d_s − d)/1000, поэтому
+  // в узком диапазоне состояний есть два корня. Берём водяной, если он неотрицателен
+  // (как в таблицах ASHRAE), иначе — корень для мокрого термометра, покрытого льдом.
+  const hWaterAtZero = hSatAt(0);
+  const hiWater = Math.min(t + 1, 95);
+  if (hiWater >= 0 && hWaterAtZero !== null && hWaterAtZero <= h) {
+    return bisect(0, hiWater);
   }
-  return 0.5 * (lo + hi);
+  return bisect(-60, Math.min(0, t + 1));
 }
 
 /**
@@ -140,6 +187,18 @@ export function buildStateFromTD(
   flowValue: number
 ): AirState {
   const { pressure, cpDry } = settings;
+  // Температура вне области применимости формул — ограничиваем и помечаем (см. T_MIN_VALID/T_MAX_VALID).
+  let clamped = false;
+  let tIn = t;
+  if (!Number.isFinite(tIn)) tIn = 0;
+  if (tIn < T_MIN_VALID || tIn > T_MAX_VALID) {
+    tIn = Math.min(T_MAX_VALID, Math.max(T_MIN_VALID, tIn));
+    clamped = true;
+  } else if (tIn !== t) {
+    clamped = true;
+  }
+  t = tIn;
+
   const ps = saturationVaporPressure(t);
   const dSat = humidityRatioFromPv(ps, pressure);
   let d = Math.max(0, dInput);
@@ -151,12 +210,14 @@ export function buildStateFromTD(
   const pv = pvFromHumidityRatio(d, pressure);
   const phi = Math.min(100, Math.max(0, (pv / ps) * 100));
   const I = enthalpyFromTD(t, d, cpDry);
-  const rho = airDensity(t, pressure);
+  const rhoDa = dryAirDensity(t, pv, pressure);
+  const rho = humidAirDensity(t, pv, d, pressure);
   const t_dp = dewPointFromPv(pv);
   const t_wb = wetBulbTemperature(t, d, pressure, cpDry);
 
-  const G = flowMode === 'mass' ? flowValue : flowValue * rho;
-  const L = flowMode === 'volumetric' ? flowValue : flowValue / rho;
+  // G — массовый расход СУХОГО воздуха (основа всех балансов), L — объёмный расход влажного воздуха.
+  const G = flowMode === 'mass' ? flowValue : flowValue * rhoDa;
+  const L = flowMode === 'volumetric' ? flowValue : flowValue / rhoDa;
 
   return {
     t,
@@ -166,11 +227,13 @@ export function buildStateFromTD(
     d,
     I,
     rho,
+    rho_da: rhoDa,
     p_v: pv,
     p_s: ps,
     L,
     G,
     saturated,
+    clamped,
   };
 }
 
