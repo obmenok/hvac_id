@@ -33,7 +33,12 @@ function loadInitialState(): { settings: ChartSettings; processes: ProcessConfig
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.processes) && parsed.settings) {
         return {
-          settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
+          settings: {
+            ...DEFAULT_SETTINGS,
+            ...parsed.settings,
+            // t-d (прямоугольная) удалена — сохранённое значение переводим на Рамзина
+            projection: parsed.settings.projection === 'ashrae' ? 'ashrae' : 'ramzin',
+          },
           processes: parsed.processes,
         };
       }
@@ -184,9 +189,7 @@ export function App() {
               <span className="pill-badge">
                 {settings.projection === 'ramzin'
                   ? 'I-d (Рамзин, 135°)'
-                  : settings.projection === 'ashrae'
-                    ? 'd-t (Карриер / ASHRAE)'
-                    : 't-d (прямоугольная)'}
+                  : 'd-t (Карриер / ASHRAE)'}
               </span>
             </div>
           </div>
