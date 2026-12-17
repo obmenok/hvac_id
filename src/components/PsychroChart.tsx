@@ -1081,9 +1081,21 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                         strokeWidth={1.6}
                       />
 
-                      {settings.showPointNumbers && (
+                      {settings.showPointNumbers && (() => {
+                        const nearLeft = p1.x - 20 < MARGIN.left;
+                        const sbx = nearLeft ? p1.x + 12 : p1.x - 11;
+                        const sby = Math.max(
+                          MARGIN.top + 11,
+                          Math.min(MARGIN.top + PLOT_H - 11, nearLeft ? p1.y + 11 : p1.y - 11)
+                        );
+                        const ebx = p2.x + 21 > MARGIN.left + PLOT_W ? p2.x - 12 : p2.x + 12;
+                        const eby = Math.max(
+                          MARGIN.top + 11,
+                          Math.min(MARGIN.top + PLOT_H - 11, p2.y - 11)
+                        );
+                        return (
                         <>
-                          <g transform={`translate(${p1.x - 11}, ${p1.y - 11})`}>
+                          <g transform={`translate(${sbx}, ${sby})`}>
                             <rect
                               x={-9}
                               y={-9}
@@ -1106,7 +1118,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                               {r.startNum}
                             </text>
                           </g>
-                          <g transform={`translate(${p2.x + 12}, ${p2.y - 11})`}>
+                          <g transform={`translate(${ebx}, ${eby})`}>
                             <rect x={-9} y={-9} width={18} height={16} rx={4} fill={color} />
                             <text
                               x={0}
@@ -1121,7 +1133,8 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                             </text>
                           </g>
                         </>
-                      )}
+                        );
+                      })()}
 
                       <title>
                         {`${r.config.name}\nНачало №${r.startNum}: t=${fmt(r.startState.t, 1)}°C, φ=${fmt(r.startState.phi, 1)}%, d=${fmt(r.startState.d, 1)} г/кг\nКонец №${r.endNum}: t=${fmt(r.endState.t, 1)}°C, φ=${fmt(r.endState.phi, 1)}%, d=${fmt(r.endState.d, 1)} г/кг${r.Q !== null ? `\nQ = ${fmt(r.Q, 1)} кВт` : ''}${r.W !== null ? `, W = ${fmt(r.W, 1)} кг/ч` : ''}`}

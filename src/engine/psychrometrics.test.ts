@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { buildAhuChain, createDefaultAhuConfig } from './ahuBuilder';
 import { RUSSIAN_CITIES, findCityById } from './cities';
 import { evaluateProcesses } from './processes';
+import { computeAhuSummary } from './summary';
 import {
   R_DRY,
   T_MAX_VALID,
@@ -692,5 +694,135 @@ describe('Справочник городов (СП 131.13330.2025)', () => {
       }
     }
     expect(withTable162).toBe(36);
+  });
+});
+
+describe('Конструктор ПВУ (ahuBuilder)', () => {
+  it('Зима (Москва −23 °C): автоподбор преднагрева снимает обмерзание, пар выводит в целевые t и φ', () => {
+    const cfg = createDefaultAhuConfig('winter', 'moscow');
+    cfg.recupEtaT = 70;
+    cfg.recupEtaD = 0;
+    cfg.recupFrostTemp = 0;
+    cfg.autoFrostPreheat = true;
+    cfg.humidifier = 'steam';
+    cfg.supplyT = 20;
+    cfg.supplyPhi = 40;
+
+    const moscow = findCityById('moscow')!;
+    const res = buildAhuChain(cfg, { ...S, pressure: moscow.pressureHpa * 100 });
+    const types = res.processes.map((p) => p.type);
+    // Преднагрев -> Рекуператор -> Догрев -> Пар
+    expect(types[0]).toBe('heating');
+    expect(types[1]).toBe('recuperation');
+    expect(types[types.length - 1]).toBe('steam');
+
+    const recupEval = res.evaluated.find((e) => e.config.type === 'recuperation')!;
+    expect(recupEval.frostRisk).not.toBe('freeze');
+    expect(recupEval.exhaustEndState!.t).toBeGreaterThan(0);
+
+    const last = res.evaluated[res.evaluated.length - 1];
+    expect(last.endState.t).toBeCloseTo(20, 0);
+    expect(last.endState.phi).toBeCloseTo(40, 0);
+  });
+
+  it('Зима (адиабатное увлажнение): 3-ступенчатая схема выходит точно в целевые t и φ', () => {
+    const cfg = createDefaultAhuConfig('winter', 'kirov');
+    cfg.useRecuperation = false;
+    cfg.humidifier = 'adiabatic';
+    cfg.adiabaticMaxPhi = 80;
+    cfg.supplyT = 22;
+    cfg.supplyPhi = 45;
+
+    const kirov = findCityById('kirov')!;
+    const res = buildAhuChain(cfg, { ...S, pressure: kirov.pressureHpa * 100 });
+    expect(res.processes.map((p) => p.type)).toEqual([
+      'heating',
+      'adiabatic_humidification',
+      'heating',
+    ]);
+    const last = res.evaluated[res.evaluated.length - 1];
+    expect(last.endState.t).toBeCloseTo(22, 1);
+    expect(last.endState.phi).toBeCloseTo(45, 0);
+  });
+
+  it('Лето (Москва, осушение + догрев): охлаждение до целевого d и догрев до t прит.', () => {
+    const cfg = createDefaultAhuConfig('summer', 'moscow');
+    cfg.useRecuperation = false;
+    cfg.summerControl = 'dehum_reheat';
+    cfg.coilTemp = 6;
+    cfg.supplyT = 21;
+    cfg.supplyPhi = 45;
+
+    const moscow = findCityById('moscow')!;
+    const res = buildAhuChain(cfg, { ...S, pressure: moscow.pressureHpa * 100 });
+    expect(res.processes.map((p) => p.type)).toEqual(['cooling', 'heating']);
+    const last = res.evaluated[res.evaluated.length - 1];
+    expect(last.endState.t).toBeCloseTo(21, 1);
+    expect(last.endState.phi).toBeLessThanOrEqual(46);
+    expect(last.endState.phi).toBeGreaterThanOrEqual(42);
+  });
+});
+
+describe('Сводка по ПВУ и подбор теплоносителей (summary)', () => {
+  it('корректно считает запас мощности, расход воды, ток ТЭН, экономию рекуперации и отделяет теплоизбытки помещения', () => {
+    const preset = PROJECT_PRESETS.find((p) => p.id === 'pool-hall-ventilation')!;
+    const evaluated = evaluateProcesses(preset.processes, { ...S, ...(preset.settings ?? {}) });
+
+    const waterSum = computeAhuSummary(evaluated, {
+      safetyFactor: 1.1,
+      heatCarrierId: 'water_80_60',
+      coolCarrierId: 'water_7_12',
+    });
+
+    // Теплоизбытки помещения (angular) не должны попадать в нагрузку калорифера
+    const heatProc = evaluated.find((e) => e.config.type === 'heating')!;
+    expect(waterSum.heaterKw).toBeCloseTo(heatProc.Q!, 4);
+    expect(waterSum.heaterDesignKw).toBeCloseTo(heatProc.Q! * 1.1, 4);
+    expect(waterSum.hasRoomProcess).toBe(true);
+    expect(waterSum.roomHeatKw).toBeCloseTo(26.5, 2);
+
+    // Расход воды 80/60 (Δt = 20 K, cp = 4.187)
+    const expectedKgH = (waterSum.heaterDesignKw * 3600) / (4.187 * 20);
+    expect(waterSum.heatFlowKgH!).toBeCloseTo(expectedKgH, 2);
+    expect(waterSum.heatFlowM3H!).toBeCloseTo(expectedKgH / 978, 4);
+
+    // Экономия рекуперации
+    expect(waterSum.recupMode).toBe('heat');
+    expect(waterSum.recupSavingsPct!).toBeGreaterThan(45);
+    expect(waterSum.recupCondensateKgH).toBeGreaterThan(0);
+
+    // Проверка электрокалорифера 380 В
+    const elecSum = computeAhuSummary(evaluated, {
+      safetyFactor: 1.0,
+      heatCarrierId: 'electric_380',
+      coolCarrierId: 'dx_freon',
+    });
+    expect(elecSum.heatElectricCurrentA!).toBeCloseTo(
+      (elecSum.heaterKw * 1000) / (Math.sqrt(3) * 380),
+      2
+    );
+  });
+
+  it('новые пресеты (чистое помещение, бассейн, рекуператор −30 °C) попадают в целевые режимы', () => {
+    const cr = PROJECT_PRESETS.find((p) => p.id === 'cleanroom-summer')!;
+    const crEv = evaluateProcesses(cr.processes, { ...S, ...(cr.settings ?? {}) });
+    const crEnd = crEv[crEv.length - 1].endState;
+    expect(crEnd.t).toBeCloseTo(21, 1);
+    expect(crEnd.phi).toBeGreaterThanOrEqual(40);
+    expect(crEnd.phi).toBeLessThanOrEqual(50);
+
+    const pool = PROJECT_PRESETS.find((p) => p.id === 'pool-hall-ventilation')!;
+    const poolEv = evaluateProcesses(pool.processes, { ...S, ...(pool.settings ?? {}) });
+    const poolEnd = poolEv[poolEv.length - 1].endState;
+    expect(poolEnd.t).toBeGreaterThanOrEqual(28);
+    expect(poolEnd.t).toBeLessThanOrEqual(30);
+    expect(poolEnd.phi).toBeGreaterThanOrEqual(50);
+    expect(poolEnd.phi).toBeLessThanOrEqual(60);
+
+    const frost = PROJECT_PRESETS.find((p) => p.id === 'recup-frost-protection')!;
+    const frostEv = evaluateProcesses(frost.processes, { ...S, ...(frost.settings ?? {}) });
+    const recup = frostEv.find((e) => e.config.type === 'recuperation')!;
+    expect(recup.frostRisk).not.toBe('freeze');
+    expect(recup.exhaustEndState!.t).toBeGreaterThan(0);
   });
 });

@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
-  Download,
   FileSpreadsheet,
   FolderOpen,
   HelpCircle,
@@ -14,7 +13,9 @@ import {
   Sun,
   Table2,
   Trash2,
+  Wand2,
 } from 'lucide-react';
+import { type AhuBuildResult } from './engine/ahuBuilder';
 import { findCityById } from './engine/cities';
 import { PROJECT_PRESETS, type ProjectPreset } from './engine/presets';
 import { evaluateProcesses } from './engine/processes';
@@ -24,6 +25,8 @@ import {
   type ChartSettings,
   type ProcessConfig,
 } from './engine/types';
+import { AhuSummaryPanel } from './components/AhuSummaryPanel';
+import { AhuWizardModal } from './components/AhuWizardModal';
 import { HelpModal } from './components/HelpModal';
 import { PresetsModal } from './components/PresetsModal';
 import { ProcessEditorModal } from './components/ProcessEditorModal';
@@ -73,6 +76,7 @@ export function App() {
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
 
   const [editorTarget, setEditorTarget] = useState<'new' | ProcessConfig | null>(null);
+  const [showAhuWizard, setShowAhuWizard] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showPresets, setShowPresets] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
@@ -167,6 +171,20 @@ export function App() {
     }
   };
 
+  const handleApplyAhuWizard = (
+    result: AhuBuildResult,
+    cityId: string,
+    pressurePa: number
+  ) => {
+    setProcesses(result.processes);
+    updateSettings({
+      cityId,
+      pressure: pressurePa,
+      ...result.suggestedRange,
+      ...(result.suggestedZone ? { toleranceZone: result.suggestedZone } : {}),
+    });
+  };
+
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -245,6 +263,15 @@ export function App() {
         </div>
 
         <div className="topbar-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => setShowAhuWizard(true)}
+            title="Собрать полную цепочку приточно-вытяжной установки по параметрам города из СП 131.13330.2025"
+          >
+            <Wand2 size={15} />
+            Собрать ПВУ
+          </button>
           <button type="button" className="btn" onClick={() => setShowPresets(true)}>
             <BookOpen size={15} />
             Примеры
@@ -364,6 +391,9 @@ export function App() {
           />
         </section>
 
+        {/* AHU Equipment & Carrier Summary Card */}
+        <AhuSummaryPanel evaluated={evaluated} />
+
         {/* Interactive I-d Diagram Card */}
         <PsychroChart
           evaluated={evaluated}
@@ -385,6 +415,14 @@ export function App() {
           onUpdatePressure={(pressure) => updateSettings({ pressure })}
           onSave={handleSaveProcess}
           onClose={() => setEditorTarget(null)}
+        />
+      )}
+
+      {showAhuWizard && (
+        <AhuWizardModal
+          settings={settings}
+          onApply={handleApplyAhuWizard}
+          onClose={() => setShowAhuWizard(false)}
         />
       )}
 
