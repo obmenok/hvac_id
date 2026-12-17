@@ -6,6 +6,7 @@ import {
   T_MAX_VALID,
   T_MIN_VALID,
   buildStateFromTD,
+  buildStateFromTI,
   buildStateFromTPhi,
   enthalpyFromTD,
   saturationHumidityRatio,
@@ -522,7 +523,7 @@ describe('Цепочки процессов, режим по мощности, �
     expect(r.SHR!).toBeCloseTo(1.0, 2);
   });
 
-  it('охлаждение с осушением: SHR < 1 и учёт энтальпии конденсата уменьшает |Q| на |W|·c_w·t_cond/3600', () => {
+  it('охлаждение с осушением: SHR < 1 и учёт энтальпии конденсата уменьшает |Q|, не меняя ε и SHR', () => {
     const p = proc({ type: 'cooling', coolingEndMode: 'temp', endTemp: 14, coilTemp: 6 }, 30, 60);
     const [base] = evaluateProcesses([p], S);
     const [withCond] = evaluateProcesses([p], { ...S, includeCondensateEnthalpy: true });
@@ -533,6 +534,9 @@ describe('Цепочки процессов, режим по мощности, �
     const expectedDeltaQ = (Math.abs(base.W!) * 4.186 * tCond) / 3600;
     expect(withCond.Q! - base.Q!).toBeCloseTo(expectedDeltaQ, 3);
     expect(Math.abs(withCond.Q!)).toBeLessThan(Math.abs(base.Q!));
+    // Луч процесса ε и доля явного тепла SHR определяются состоянием воздуха, а не поправкой на конденсат
+    expect(withCond.epsilon!).toBeCloseTo(base.epsilon!, 9);
+    expect(withCond.SHR!).toBeCloseTo(base.SHR!, 9);
   });
 });
 
@@ -636,21 +640,57 @@ describe('Рекуперация тепла и влаги', () => {
   });
 });
 
-describe('Справочник городов (СП 131.13330)', () => {
-  it('содержит уникальные ID и физически корректные параметры Зима Б < Лето Б для всех городов', () => {
+describe('Справочник городов (СП 131.13330.2025)', () => {
+  it('содержит 81 станцию с уникальными ID и точными параметрами Б из таблиц 5.1, 6.1, 16.1, 16.2', () => {
+    expect(RUSSIAN_CITIES).toHaveLength(81);
     const ids = new Set(RUSSIAN_CITIES.map((c) => c.id));
     expect(ids.size).toBe(RUSSIAN_CITIES.length);
-    expect(findCityById('moscow')?.winterB.t).toBe(-26);
-    expect(findCityById('kirov')?.winterB.t).toBe(-32);
 
+    // Контрольные точки из СП 131.13330.2025
+    const moscow = findCityById('moscow')!;
+    expect(moscow.pressureHpa).toBe(997);
+    expect(moscow.winterB).toEqual({ t: -23, phi: 76 });
+    expect(moscow.summerB).toEqual({ t: 26, phi15: 55, enthalpy: 57.8, d: 12.2 });
+
+    const kirov = findCityById('kirov')!;
+    expect(kirov.pressureHpa).toBe(995);
+    expect(kirov.winterB).toEqual({ t: -31, phi: 83 });
+    expect(kirov.summerB).toEqual({ t: 25, phi15: 56 });
+
+    const vladivostok = findCityById('vladivostok')!;
+    expect(vladivostok.pressureHpa).toBe(993);
+    expect(vladivostok.winterB).toEqual({ t: -22, phi: 52 });
+    expect(vladivostok.summerB.enthalpy).toBe(62.1);
+
+    const sochi = findCityById('sochi')!;
+    expect(sochi.winterB.t).toBe(-2);
+    expect(sochi.summerB.enthalpy).toBe(73.8);
+
+    let withTable162 = 0;
     for (const c of RUSSIAN_CITIES) {
       expect(c.winterB.t).toBeLessThan(c.summerB.t);
       expect(c.winterB.phi).toBeGreaterThanOrEqual(50);
       expect(c.winterB.phi).toBeLessThanOrEqual(100);
-      expect(c.summerB.phi).toBeGreaterThanOrEqual(20);
-      expect(c.summerB.phi).toBeLessThanOrEqual(100);
-      expect(c.altitude).toBeGreaterThanOrEqual(-30);
-      expect(c.altitude).toBeLessThan(2000);
+      expect(c.summerB.phi15).toBeGreaterThanOrEqual(20);
+      expect(c.summerB.phi15).toBeLessThanOrEqual(100);
+      expect(c.pressureHpa).toBeGreaterThanOrEqual(900);
+      expect(c.pressureHpa).toBeLessThanOrEqual(1040);
+
+      if (c.summerB.enthalpy !== undefined) {
+        withTable162++;
+        expect(c.summerB.d).toBeDefined();
+        const st = buildStateFromTI(
+          c.summerB.t,
+          c.summerB.enthalpy,
+          { ...S, pressure: c.pressureHpa * 100 },
+          'volumetric',
+          1000
+        );
+        expect(Number.isFinite(st.phi)).toBe(true);
+        expect(st.phi).toBeGreaterThan(20);
+        expect(st.phi).toBeLessThanOrEqual(100);
+      }
     }
+    expect(withTable162).toBe(36);
   });
 });

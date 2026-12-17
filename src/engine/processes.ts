@@ -112,6 +112,7 @@ export function evaluateProcesses(
     let exhaustCondensateW: number | null = null;
     let frostRisk: 'none' | 'wall' | 'freeze' | undefined;
     let Q: number | null = null;
+    let Q_air: number | null = null;
     let Q_sens: number | null = null;
     let SHR: number | null = null;
     let W: number | null = null;
@@ -219,17 +220,20 @@ export function evaluateProcesses(
             }
           }
 
-          Q = (G * (endState.I - startState.I)) / 3600;
+          const qAir = (G * (endState.I - startState.I)) / 3600;
+          Q_air = qAir;
+          Q = qAir;
           const wVal = (G * (endState.d - startState.d)) / 1000;
           W = Math.abs(wVal) > 1e-4 ? wVal : 0;
+          // Луч процесса на диаграмме определяется изменением состояния воздуха (до поправки Q на конденсат)
+          if (Math.abs(wVal) > 1e-4) {
+            epsilon = (3600 * qAir) / wVal;
+          }
           // Optional condensate enthalpy removal: condensed water leaves at coil/exit temperature
           if (settings.includeCondensateEnthalpy && wVal < -1e-4) {
             const tCond = Math.max(0, Math.min(endState.t, endState.t_dp));
             const qCond = (wVal * CW_LIQ * tCond) / 3600; // negative (heat carried out by condensate)
-            Q -= qCond; // total coil cooling duty is slightly smaller in magnitude because condensate carries sensible enthalpy away
-          }
-          if (Math.abs(wVal) > 1e-4) {
-            epsilon = (3600 * Q) / wVal;
+            Q = qAir - qCond; // total coil cooling duty is slightly smaller in magnitude because condensate carries sensible enthalpy away
           }
           break;
         }
@@ -335,7 +339,7 @@ export function evaluateProcesses(
           } else if (condensing && tWall < tFrost) {
             frostRisk = 'wall';
             warnings.push(
-              `Локальное обмерзание в холодном углу: на вытяжке конденсат ${exhaustCondensateW.toFixed(2)} кг/ч (t₄ = ${exhaustEndState.t.toFixed(1)} °C), оценка температуры стенки ≈ ${tWall.toFixed(1)} °C < ${tFrost.toFixed(1)} °C.`
+              `Риск локального обмерзания в холодном углу: на вытяжке конденсат ${exhaustCondensateW.toFixed(2)} кг/ч (t₄ = ${exhaustEndState.t.toFixed(1)} °C), оценочная температура стенки (t₁+t₄)/2 ≈ ${tWall.toFixed(1)} °C < ${tFrost.toFixed(1)} °C.`
             );
           } else if (exhaustCondensateW > 1e-3) {
             frostRisk = 'none';
@@ -641,8 +645,9 @@ export function evaluateProcesses(
       );
     }
 
-    // Compute Sensible Heat (Q_sens) and Sensible Heat Ratio (SHR) when Q is defined
-    if (Q !== null && Math.abs(Q) > 1e-5) {
+    // Compute Sensible Heat (Q_sens) and Sensible Heat Ratio (SHR) from air-side enthalpy change
+    const qForShr = Q_air ?? Q;
+    if (qForShr !== null && Math.abs(qForShr) > 1e-5) {
       const dRefKg = Math.min(startState.d, endState.d) / 1000;
       Q_sens = (G * (settings.cpDry + CP_VAP * dRefKg) * (endState.t - startState.t)) / 3600;
       // SHR is physically meaningful for cooling, heating, recuperation, angular, and custom processes
@@ -653,7 +658,7 @@ export function evaluateProcesses(
         cfg.type === 'angular' ||
         cfg.type === 'custom'
       ) {
-        const rawShr = Q_sens / Q;
+        const rawShr = Q_sens / qForShr;
         SHR = Number.isFinite(rawShr) ? rawShr : null;
       }
     }

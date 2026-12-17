@@ -364,7 +364,7 @@ const PointBlock: React.FC<PointBlockProps> = ({
                     <button
                       type="button"
                       className="btn btn-sm"
-                      title={`СП 131.13330.2020, параметры Б (холодная пятидневка 0.92): ${selectedCity.winterB.t} °C, ${selectedCity.winterB.phi}%`}
+                      title={`СП 131.13330.2025, табл. 5.1 и 16.1 (параметры Б, пятидневка об. 0,92): ${selectedCity.winterB.t} °C, φ₁₅ = ${selectedCity.winterB.phi}%`}
                       onClick={() => {
                         setWeatherMsg(null);
                         onChange({
@@ -381,15 +381,30 @@ const PointBlock: React.FC<PointBlockProps> = ({
                     <button
                       type="button"
                       className="btn btn-sm"
-                      title={`СП 131.13330.2020, параметры Б (обеспеченность 0.98): +${selectedCity.summerB.t} °C, ${selectedCity.summerB.phi}%`}
+                      title={
+                        selectedCity.summerB.enthalpy !== undefined
+                          ? `СП 131.13330.2025, табл. 6.1 и 16.2 (параметры Б, об. 0,98): +${selectedCity.summerB.t} °C, I = ${selectedCity.summerB.enthalpy} кДж/кг (d = ${selectedCity.summerB.d} г/кг)`
+                          : `СП 131.13330.2025, табл. 6.1 (параметры Б, об. 0,98): +${selectedCity.summerB.t} °C, φ₁₅ = ${selectedCity.summerB.phi15}%`
+                      }
                       onClick={() => {
                         setWeatherMsg(null);
-                        onChange({
-                          ...point,
-                          mode: 'rh',
-                          t: selectedCity.summerB.t,
-                          phi: selectedCity.summerB.phi,
-                        });
+                        if (selectedCity.summerB.enthalpy !== undefined) {
+                          onChange({
+                            ...point,
+                            mode: 'I',
+                            t: selectedCity.summerB.t,
+                            I: selectedCity.summerB.enthalpy,
+                            d: selectedCity.summerB.d ?? point.d,
+                            phi: selectedCity.summerB.phi15,
+                          });
+                        } else {
+                          onChange({
+                            ...point,
+                            mode: 'rh',
+                            t: selectedCity.summerB.t,
+                            phi: selectedCity.summerB.phi15,
+                          });
+                        }
                       }}
                     >
                       <Sun size={13} />
@@ -1339,13 +1354,13 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                         </span>
                       )}
                       {preview.frostRisk === 'freeze' && (
-                        <span className="zone-badge warn">Обмерзание!</span>
+                        <span className="zone-badge warn">Риск обмерзания</span>
                       )}
                       {preview.frostRisk === 'wall' && (
-                        <span className="zone-badge warn">Риск льда в холодном углу</span>
+                        <span className="zone-badge warn">Риск льда (оценка стенки)</span>
                       )}
                       {preview.frostRisk === 'none' && (
-                        <span className="zone-badge ok">Без обмерзания</span>
+                        <span className="zone-badge ok">Без риска обмерзания</span>
                       )}
                     </>
                   ) : (

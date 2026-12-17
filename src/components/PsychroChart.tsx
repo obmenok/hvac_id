@@ -643,7 +643,7 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                 toleranceZone: {
                   ...(settings.toleranceZone ?? {
                     enabled: false,
-                    label: 'Зона комфорта (ГОСТ 30494)',
+                    label: 'Зона комфорта',
                     tMin: 20,
                     tMax: 24,
                     phiMin: 30,

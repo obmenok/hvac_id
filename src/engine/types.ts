@@ -148,7 +148,7 @@ export interface ChartSettings {
 
 export const DEFAULT_TOLERANCE_ZONE: ToleranceZone = {
   enabled: false,
-  label: 'Зона комфорта (ГОСТ 30494)',
+  label: 'Зона комфорта',
   tMin: 20,
   tMax: 24,
   phiMin: 30,

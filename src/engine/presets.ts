@@ -137,7 +137,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
       tMax: 35,
       toleranceZone: {
         enabled: true,
-        label: 'Комфорт (ГОСТ 30494)',
+        label: 'Зона комфорта',
         tMin: 20,
         tMax: 24,
         phiMin: 30,
@@ -222,7 +222,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
       tMax: 40,
       toleranceZone: {
         enabled: true,
-        label: 'Комфорт (ГОСТ 30494)',
+        label: 'Зона комфорта',
         tMin: 20,
         tMax: 24,
         phiMin: 30,
@@ -299,7 +299,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
       tMax: 30,
       toleranceZone: {
         enabled: true,
-        label: 'Комфорт (ГОСТ 30494)',
+        label: 'Зона комфорта',
         tMin: 20,
         tMax: 24,
         phiMin: 30,
@@ -526,7 +526,7 @@ export const PROJECT_PRESETS: ProjectPreset[] = [
       tMax: 38,
       toleranceZone: {
         enabled: false,
-        label: 'Комфорт (ГОСТ 30494)',
+        label: 'Зона комфорта',
         tMin: 20,
         tMax: 24,
         phiMin: 30,

@@ -12,16 +12,20 @@ import { NumberField } from './NumberField';
 
 const ZONE_PRESETS: { name: string; zone: Omit<ToleranceZone, 'enabled'> }[] = [
   {
-    name: 'Комфорт (ГОСТ 30494)',
-    zone: { label: 'Комфорт (ГОСТ 30494)', tMin: 20, tMax: 24, phiMin: 30, phiMax: 60 },
+    name: 'Зона комфорта (20–24 °C)',
+    zone: { label: 'Зона комфорта', tMin: 20, tMax: 24, phiMin: 30, phiMax: 60 },
+  },
+  {
+    name: 'ГОСТ 30494 — Зима опт.',
+    zone: { label: 'ГОСТ 30494 (зима опт.)', tMin: 20, tMax: 22, phiMin: 30, phiMax: 45 },
+  },
+  {
+    name: 'ГОСТ 30494 — Лето опт.',
+    zone: { label: 'ГОСТ 30494 (лето опт.)', tMin: 22, tMax: 25, phiMin: 30, phiMax: 60 },
   },
   {
     name: 'Чистое помещение',
     zone: { label: 'Чистое помещение', tMin: 20, tMax: 22, phiMin: 40, phiMax: 50 },
-  },
-  {
-    name: 'Офис (лето)',
-    zone: { label: 'Офис (лето)', tMin: 22, tMax: 25, phiMin: 30, phiMax: 60 },
   },
   {
     name: 'Сушильная камера',
@@ -93,9 +97,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChange({
                   ...settings,
                   cityId: nextId,
-                  ...(found ? { pressure: pressureFromAltitude(found.altitude) } : {}),
+                  ...(found ? { pressure: found.pressureHpa * 100 } : {}),
                 });
-                if (found) setAltitude(found.altitude);
               }}
             >
               {filteredCities.map((c) => (
@@ -136,18 +139,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             >
               <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }} className="mono">
                 <span>
-                  Зима (Б): <strong>{selectedCity.winterB.t} °C</strong>, {selectedCity.winterB.phi}%
+                  Зима (Б): <strong>{selectedCity.winterB.t} °C</strong>, φ₁₅ = {selectedCity.winterB.phi}%
                 </span>
                 <span>
-                  Лето (Б): <strong>+{selectedCity.summerB.t} °C</strong>, {selectedCity.summerB.phi}%
+                  Лето (Б): <strong>+{selectedCity.summerB.t} °C</strong>,{' '}
+                  {selectedCity.summerB.enthalpy !== undefined
+                    ? `I = ${selectedCity.summerB.enthalpy} кДж/кг`
+                    : `φ₁₅ = ${selectedCity.summerB.phi15}%`}
                 </span>
                 <span>
-                  Высота: <strong>{selectedCity.altitude} м</strong> (
-                  {pressureFromAltitude(selectedCity.altitude)} Па)
+                  Pб: <strong>{selectedCity.pressureHpa} гПа</strong> ({selectedCity.pressureHpa * 100} Па)
                 </span>
               </div>
               <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                СП 131.13330.2020, параметры Б (холодная пятидневка 0.92 / жара 0.98). Для экспертизы сверяйте с актуальной редакцией СП.
+                СП 131.13330.2025 (табл. 5.1, 6.1, 16.1, 16.2): параметры Б (пятидневка об. 0,92 / тёплый период об. 0,98).
               </span>
             </div>
           )}
