@@ -11,9 +11,12 @@ import {
   Flame,
   GitMerge,
   Link2,
+  Loader2,
+  MapPin,
   RefreshCw,
   Sliders,
   Snowflake,
+  Sun,
   Thermometer,
   Unlink,
   Waves,
@@ -22,6 +25,7 @@ import {
   Zap,
   Check,
 } from 'lucide-react';
+import { findCityById } from '../engine/cities';
 import { evaluateProcesses } from '../engine/processes';
 import { T_MAX_VALID, T_MIN_VALID } from '../engine/psychrometrics';
 import type {
@@ -35,6 +39,7 @@ import type {
 } from '../engine/types';
 import { PROCESS_META } from '../engine/types';
 import { fmt } from '../utils/export';
+import { fetchCurrentWeather } from '../utils/weather';
 import { NumberField } from './NumberField';
 
 const COLOR_SWATCHES = [
@@ -220,7 +225,10 @@ interface PointBlockProps {
   point: PointInput;
   onChange: (next: PointInput) => void;
   linkableProcesses: EvaluatedProcess[];
+  settings: ChartSettings;
+  onUpdatePressure?: (pressurePa: number) => void;
   hideFlow?: boolean;
+  showOutdoorFill?: boolean;
 }
 
 const PointBlock: React.FC<PointBlockProps> = ({
@@ -228,12 +236,42 @@ const PointBlock: React.FC<PointBlockProps> = ({
   point,
   onChange,
   linkableProcesses,
+  settings,
+  onUpdatePressure,
   hideFlow = false,
+  showOutdoorFill = true,
 }) => {
   const isLinked = Boolean(point.link);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherMsg, setWeatherMsg] = useState<{ text: string; isError?: boolean; pressurePa?: number } | null>(null);
+
+  const selectedCity = findCityById(settings.cityId);
+  const activeCityName = selectedCity
+    ? selectedCity.name
+    : (settings.customCityName ?? '').trim() || 'Город не задан';
 
   const setMode = (mode: PointInputMode) => onChange({ ...point, mode });
   const setFlowMode = (flowMode: FlowMode) => onChange({ ...point, flowMode });
+
+  const handleLoadLiveWeather = async () => {
+    setWeatherLoading(true);
+    setWeatherMsg(null);
+    try {
+      const w = await fetchCurrentWeather(selectedCity, settings.customCityName);
+      onChange({ ...point, mode: 'rh', t: w.t, phi: w.phi });
+      setWeatherMsg({
+        text: `${w.cityName}: ${w.t} °C, ${w.phi}%, Pб = ${w.pressurePa} Па`,
+        pressurePa: w.pressurePa,
+      });
+    } catch (err) {
+      setWeatherMsg({
+        text: err instanceof Error ? err.message : 'Ошибка загрузки погоды',
+        isError: true,
+      });
+    } finally {
+      setWeatherLoading(false);
+    }
+  };
 
   return (
     <div>
@@ -308,6 +346,95 @@ const PointBlock: React.FC<PointBlockProps> = ({
                 value={point.I}
                 onChange={(I) => onChange({ ...point, I })}
               />
+            </div>
+          )}
+
+          {/* Outdoor air quick-fill bar (СП 131.13330 + Open-Meteo) */}
+          {showOutdoorFill && (
+            <div className="outdoor-bar">
+              <div className="outdoor-bar-head">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <MapPin size={12} />
+                  Наружный воздух · <strong>{activeCityName}</strong>
+                </span>
+              </div>
+              <div className="outdoor-bar-actions">
+                {selectedCity && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title={`СП 131.13330.2020, параметры Б (холодная пятидневка 0.92): ${selectedCity.winterB.t} °C, ${selectedCity.winterB.phi}%`}
+                      onClick={() => {
+                        setWeatherMsg(null);
+                        onChange({
+                          ...point,
+                          mode: 'rh',
+                          t: selectedCity.winterB.t,
+                          phi: selectedCity.winterB.phi,
+                        });
+                      }}
+                    >
+                      <Snowflake size={13} />
+                      Зима (Б)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title={`СП 131.13330.2020, параметры Б (обеспеченность 0.98): +${selectedCity.summerB.t} °C, ${selectedCity.summerB.phi}%`}
+                      onClick={() => {
+                        setWeatherMsg(null);
+                        onChange({
+                          ...point,
+                          mode: 'rh',
+                          t: selectedCity.summerB.t,
+                          phi: selectedCity.summerB.phi,
+                        });
+                      }}
+                    >
+                      <Sun size={13} />
+                      Лето (Б)
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={weatherLoading}
+                  title="Загрузить фактическую температуру и влажность сейчас (Open-Meteo)"
+                  onClick={handleLoadLiveWeather}
+                >
+                  {weatherLoading ? <Loader2 size={13} className="spin" /> : <Cloud size={13} />}
+                  Сейчас
+                </button>
+              </div>
+              {weatherMsg && (
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: weatherMsg.isError ? 'var(--danger)' : 'var(--text-secondary)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span className="mono">{weatherMsg.text}</span>
+                  {weatherMsg.pressurePa &&
+                    onUpdatePressure &&
+                    Math.abs(weatherMsg.pressurePa - settings.pressure) >= 50 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ padding: '2px 7px', fontSize: 11 }}
+                        onClick={() => onUpdatePressure(weatherMsg.pressurePa!)}
+                      >
+                        Применить Pб
+                      </button>
+                    )}
+                </div>
+              )}
             </div>
           )}
         </>
@@ -438,6 +565,7 @@ interface ProcessEditorModalProps {
   allProcesses: ProcessConfig[];
   evaluatedProcesses: EvaluatedProcess[];
   settings: ChartSettings;
+  onUpdatePressure?: (pressurePa: number) => void;
   onSave: (proc: ProcessConfig) => void;
   onClose: () => void;
 }
@@ -447,6 +575,7 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
   allProcesses,
   evaluatedProcesses,
   settings,
+  onUpdatePressure,
   onSave,
   onClose,
 }) => {
@@ -549,7 +678,10 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                   point={draft.start}
                   onChange={(start) => setDraft({ ...draft, start })}
                   linkableProcesses={linkableProcesses}
+                  settings={settings}
+                  onUpdatePressure={onUpdatePressure}
                   hideFlow={draft.type === 'angular' && draft.angularMode === 'room_airflow'}
+                  showOutdoorFill={!(draft.type === 'angular' && draft.angularMode === 'room_airflow')}
                 />
 
                 {/* RIGHT COLUMN: End point / Stream 2 / Exhaust */}
@@ -564,6 +696,9 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                       point={draft.flow2}
                       onChange={(flow2) => setDraft({ ...draft, flow2 })}
                       linkableProcesses={linkableProcesses}
+                      settings={settings}
+                      onUpdatePressure={onUpdatePressure}
+                      showOutdoorFill={draft.type === 'mixing'}
                     />
                   )}
 

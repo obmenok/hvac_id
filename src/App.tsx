@@ -5,6 +5,7 @@ import {
   FileSpreadsheet,
   FolderOpen,
   HelpCircle,
+  MapPin,
   Moon,
   Plus,
   Printer,
@@ -14,6 +15,7 @@ import {
   Table2,
   Trash2,
 } from 'lucide-react';
+import { findCityById } from './engine/cities';
 import { PROJECT_PRESETS, type ProjectPreset } from './engine/presets';
 import { evaluateProcesses } from './engine/processes';
 import {
@@ -194,6 +196,10 @@ export function App() {
     e.target.value = '';
   };
 
+  const activeCityLabel =
+    findCityById(settings.cityId)?.name ??
+    ((settings.customCityName ?? '').trim() || 'Город не задан');
+
   return (
     <div className="app-shell">
       {/* Print-only engineering report header */}
@@ -201,6 +207,7 @@ export function App() {
         <div>
           <h1>Отчёт расчёта процессов обработки воздуха</h1>
           <p>
+            {activeCityLabel !== 'Город не задан' ? `Город: ${activeCityLabel} • ` : ''}
             Барометрическое давление Pб = {settings.pressure} Па • cр = {settings.cpDry} кДж/(кг·K)
             {settings.includeCondensateEnthalpy ? ' • с учётом энтальпии конденсата' : ''}
             {settings.toleranceZone?.enabled
@@ -218,6 +225,15 @@ export function App() {
           <div>
             <h1 className="brand-title">I-d диаграмма</h1>
             <div className="brand-meta">
+              <button
+                type="button"
+                className="pill-badge pill-btn"
+                onClick={() => setShowSettings(true)}
+                title="Изменить город объекта и давление в Настройках"
+              >
+                <MapPin size={11} />
+                {activeCityLabel}
+              </button>
               <span className="pill-badge mono">Pб = {settings.pressure} Па</span>
               <span className="pill-badge">
                 {settings.projection === 'ramzin'
@@ -366,6 +382,7 @@ export function App() {
           allProcesses={processes}
           evaluatedProcesses={evaluated}
           settings={settings}
+          onUpdatePressure={(pressure) => updateSettings({ pressure })}
           onSave={handleSaveProcess}
           onClose={() => setEditorTarget(null)}
         />

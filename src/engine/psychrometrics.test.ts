@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { RUSSIAN_CITIES, findCityById } from './cities';
 import { evaluateProcesses } from './processes';
 import {
   R_DRY,
@@ -632,5 +633,24 @@ describe('Рекуперация тепла и влаги', () => {
         1000 +
       (r.exhaustCondensateW ?? 0);
     expect(wBalance).toBeCloseTo(0, 4);
+  });
+});
+
+describe('Справочник городов (СП 131.13330)', () => {
+  it('содержит уникальные ID и физически корректные параметры Зима Б < Лето Б для всех городов', () => {
+    const ids = new Set(RUSSIAN_CITIES.map((c) => c.id));
+    expect(ids.size).toBe(RUSSIAN_CITIES.length);
+    expect(findCityById('moscow')?.winterB.t).toBe(-26);
+    expect(findCityById('kirov')?.winterB.t).toBe(-32);
+
+    for (const c of RUSSIAN_CITIES) {
+      expect(c.winterB.t).toBeLessThan(c.summerB.t);
+      expect(c.winterB.phi).toBeGreaterThanOrEqual(50);
+      expect(c.winterB.phi).toBeLessThanOrEqual(100);
+      expect(c.summerB.phi).toBeGreaterThanOrEqual(20);
+      expect(c.summerB.phi).toBeLessThanOrEqual(100);
+      expect(c.altitude).toBeGreaterThanOrEqual(-30);
+      expect(c.altitude).toBeLessThan(2000);
+    }
   });
 });

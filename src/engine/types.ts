@@ -130,6 +130,8 @@ export interface ToleranceZone {
 }
 
 export interface ChartSettings {
+  cityId?: string;        // ID города из RUSSIAN_CITIES или 'custom'
+  customCityName?: string;
   pressure: number;       // Pa (default 101325)
   cpDry: number;          // kJ/(kg·K) (default 1.006)
   includeCondensateEnthalpy?: boolean;
@@ -154,6 +156,8 @@ export const DEFAULT_TOLERANCE_ZONE: ToleranceZone = {
 };
 
 export const DEFAULT_SETTINGS: ChartSettings = {
+  cityId: 'moscow',
+  customCityName: '',
   pressure: 101325,
   cpDry: 1.006,
   includeCondensateEnthalpy: false,

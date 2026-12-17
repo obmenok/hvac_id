@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { RotateCcw, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { MapPin, RotateCcw, X } from 'lucide-react';
+import { RUSSIAN_CITIES, findCityById } from '../engine/cities';
 import { pressureFromAltitude } from '../engine/psychrometrics';
 import {
   DEFAULT_SETTINGS,
@@ -40,6 +41,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
 }) => {
   const [altitude, setAltitude] = useState(0);
+  const [citySearch, setCitySearch] = useState('');
+  const selectedCity = findCityById(settings.cityId);
+  const isCustomCity = settings.cityId === 'custom';
+
+  const filteredCities = useMemo(() => {
+    const q = citySearch.trim().toLowerCase();
+    if (!q) return RUSSIAN_CITIES;
+    return RUSSIAN_CITIES.filter(
+      (c) => c.name.toLowerCase().includes(q) || c.region.toLowerCase().includes(q)
+    );
+  }, [citySearch]);
+
   const tz = settings.toleranceZone ?? DEFAULT_TOLERANCE_ZONE;
   const updateZone = (patch: Partial<ToleranceZone>) =>
     onChange({ ...settings, toleranceZone: { ...tz, ...patch } });
@@ -55,6 +68,90 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="modal-body">
+          <h3 className="section-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <MapPin size={14} />
+            Город объекта (наружный воздух)
+          </h3>
+
+          <div className="field-row" style={{ marginBottom: 8 }}>
+            <input
+              type="text"
+              className="field-input wide"
+              placeholder="Поиск города (Москва, Киров, Новосибирск...)"
+              value={citySearch}
+              onChange={(e) => setCitySearch(e.target.value)}
+            />
+          </div>
+
+          <div className="field-row" style={{ marginBottom: 8 }}>
+            <select
+              className="field-select"
+              value={settings.cityId ?? 'moscow'}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                const found = findCityById(nextId);
+                onChange({
+                  ...settings,
+                  cityId: nextId,
+                  ...(found ? { pressure: pressureFromAltitude(found.altitude) } : {}),
+                });
+                if (found) setAltitude(found.altitude);
+              }}
+            >
+              {filteredCities.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} ({c.region})
+                </option>
+              ))}
+              <option value="custom">Другой город (только онлайн-погода)…</option>
+            </select>
+          </div>
+
+          {isCustomCity && (
+            <div className="field-row" style={{ marginBottom: 8 }}>
+              <label style={{ flex: '0 0 135px' }}>Название города</label>
+              <input
+                type="text"
+                className="field-input wide"
+                placeholder="Например: Сочи или Алматы"
+                value={settings.customCityName ?? ''}
+                onChange={(e) => onChange({ ...settings, customCityName: e.target.value })}
+              />
+            </div>
+          )}
+
+          {selectedCity && (
+            <div
+              style={{
+                padding: '9px 12px',
+                borderRadius: 8,
+                background: 'var(--surface-subtle)',
+                border: '1px solid var(--border)',
+                fontSize: 12,
+                marginBottom: 14,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }} className="mono">
+                <span>
+                  Зима (Б): <strong>{selectedCity.winterB.t} °C</strong>, {selectedCity.winterB.phi}%
+                </span>
+                <span>
+                  Лето (Б): <strong>+{selectedCity.summerB.t} °C</strong>, {selectedCity.summerB.phi}%
+                </span>
+                <span>
+                  Высота: <strong>{selectedCity.altitude} м</strong> (
+                  {pressureFromAltitude(selectedCity.altitude)} Па)
+                </span>
+              </div>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                СП 131.13330.2020, параметры Б (холодная пятидневка 0.92 / жара 0.98). Для экспертизы сверяйте с актуальной редакцией СП.
+              </span>
+            </div>
+          )}
+
           <h3 className="section-title">Физические константы</h3>
 
           <div className="field-row">
