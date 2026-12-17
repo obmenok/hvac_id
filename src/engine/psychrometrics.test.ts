@@ -292,8 +292,101 @@ describe('Диапазон осей диаграммы Рамзина', () => {
 //    Сторонний калькулятор считает G = L·P/(R·T), поэтому его Q выше на 0.5–2.5 %.
 // ---------------------------------------------------------------------------
 describe('Регрессия: эталонный набор из 9 процессов', () => {
-  const refPreset = PROJECT_PRESETS.find((p) => p.id === 'all-processes-demo')!;
-  const results = evaluateProcesses(refPreset.processes, S);
+  const refProcesses: ProcessConfig[] = [
+    {
+      id: 'ref-1',
+      type: 'heating',
+      name: 'Нагрев',
+      color: '#e53935',
+      visible: true,
+      start: { mode: 'rh', t: 0, phi: 80, d: 3, I: 7.5, flowMode: 'volumetric', flowValue: 1000 },
+      heatingEndMode: 'temp',
+      endTemp: 20,
+    },
+    {
+      id: 'ref-2',
+      type: 'cooling',
+      name: 'Охлаждение (с осушением)',
+      color: '#1e88e5',
+      visible: true,
+      start: { mode: 'rh', t: 30, phi: 60, d: 16, I: 71.2, flowMode: 'volumetric', flowValue: 1000 },
+      coolingEndMode: 'temp',
+      endTemp: 14,
+      coilTemp: 6,
+    },
+    {
+      id: 'ref-3',
+      type: 'cooling',
+      name: 'Охлаждение (tх=6 °C)',
+      color: '#0284c7',
+      visible: true,
+      start: { mode: 'rh', t: 30, phi: 30, d: 7.9, I: 50.4, flowMode: 'volumetric', flowValue: 1000 },
+      coolingEndMode: 'temp',
+      endTemp: 20,
+      coilTemp: 6,
+    },
+    {
+      id: 'ref-4',
+      type: 'mixing',
+      name: 'Смешение',
+      color: '#8e24aa',
+      visible: true,
+      start: { mode: 'rh', t: -10, phi: 80, d: 1.3, I: -6.9, flowMode: 'volumetric', flowValue: 1000 },
+      flow2: { mode: 'rh', t: 22, phi: 40, d: 6.6, I: 39, flowMode: 'volumetric', flowValue: 2000 },
+    },
+    {
+      id: 'ref-5',
+      type: 'angular',
+      name: 'Угловой коэффициент',
+      color: '#f59e0b',
+      visible: true,
+      start: { mode: 'rh', t: 18, phi: 50, d: 6.4, I: 34.5, flowMode: 'volumetric', flowValue: 1000 },
+      heatQ: 5,
+      moistureW: 2,
+      angularLengthMode: 'none',
+    },
+    {
+      id: 'ref-6',
+      type: 'steam',
+      name: 'Увлажнение паром',
+      color: '#10b981',
+      visible: true,
+      start: { mode: 'rh', t: 20, phi: 30, d: 4.3, I: 31.1, flowMode: 'volumetric', flowValue: 1000 },
+      steamEndMode: 'rh',
+      endPhi: 60,
+      steamTemp: 100,
+    },
+    {
+      id: 'ref-7',
+      type: 'adiabatic_humidification',
+      name: 'Адиабатное увлажнение',
+      color: '#0ea5e9',
+      visible: true,
+      start: { mode: 'rh', t: 25, phi: 30, d: 5.9, I: 40.2, flowMode: 'volumetric', flowValue: 1000 },
+      adiabaticHumEndMode: 'rh',
+      endPhi: 70,
+    },
+    {
+      id: 'ref-8',
+      type: 'adiabatic_dehumidification',
+      name: 'Адиабатное осушение',
+      color: '#b45309',
+      visible: true,
+      start: { mode: 'rh', t: 25, phi: 60, d: 11.9, I: 55.4, flowMode: 'volumetric', flowValue: 1000 },
+      adiabaticDehumEndMode: 'rh',
+      endPhi: 30,
+    },
+    {
+      id: 'ref-9',
+      type: 'custom',
+      name: 'Пользовательский',
+      color: '#475569',
+      visible: true,
+      start: { mode: 'rh', t: 10, phi: 50, d: 3.8, I: 19.6, flowMode: 'volumetric', flowValue: 1000 },
+      customEnd: { mode: 'rh', t: 25, phi: 50, d: 9.9, I: 50.3 },
+    },
+  ];
+  const results = evaluateProcesses(refProcesses, S);
 
   it('Нагрев 0 °C 80 % 1000 м³/ч → 20 °C', () => {
     const r = results[0];
