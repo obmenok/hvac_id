@@ -79,6 +79,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
   // Compute summary metrics across visible processes
   let totalHeat = 0;
   let totalCool = 0;
+  let totalRecup = 0;
   let totalHum = 0;
   let totalDehum = 0;
   const allWarnings: { name: string; msg: string }[] = [];
@@ -86,10 +87,15 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
   for (const r of evaluated) {
     if (!r.config.visible) continue;
     if (r.Q !== null) {
-      if (r.Q > 0) totalHeat += r.Q;
-      else if (r.Q < 0) totalCool += Math.abs(r.Q);
+      if (r.config.type === 'recuperation') {
+        totalRecup += Math.abs(r.Q);
+      } else if (r.Q > 0) {
+        totalHeat += r.Q;
+      } else if (r.Q < 0) {
+        totalCool += Math.abs(r.Q);
+      }
     }
-    if (r.W !== null) {
+    if (r.W !== null && r.config.type !== 'recuperation') {
       if (r.W > 0) totalHum += r.W;
       else if (r.W < 0) totalDehum += Math.abs(r.W);
     }
@@ -201,6 +207,7 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
               const s = r.startState;
               const s2 = r.flow2State;
               const e = r.endState;
+              const e2 = r.exhaustEndState;
               const isHighlighted = highlightedId === r.config.id;
               const hasLink = Boolean(r.config.start.link || r.config.flow2?.link);
 
@@ -296,27 +303,57 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
                     </td>
                   )}
 
-                  {/* End Point */}
-                  <td className="cell-center mono">{r.endNum}</td>
-                  <td className="mono">{fmt(e.t, 1)}</td>
+                  {/* End Point (stacked Supply / Exhaust for recuperation) */}
+                  <td className="cell-center">
+                    <StackedCell
+                      a={String(r.endNum)}
+                      b={r.exhaustEndNum !== undefined ? String(r.exhaustEndNum) : undefined}
+                      center
+                    />
+                  </td>
+                  <td>
+                    <StackedCell a={fmt(e.t, 1)} b={e2 ? fmt(e2.t, 1) : undefined} />
+                  </td>
                   {expanded && (
                     <>
-                      <td className="mono">{fmt(e.t_wb, 1)}</td>
-                      <td className="mono">{fmt(e.t_dp, 1)}</td>
+                      <td>
+                        <StackedCell a={fmt(e.t_wb, 1)} b={e2 ? fmt(e2.t_wb, 1) : undefined} />
+                      </td>
+                      <td>
+                        <StackedCell a={fmt(e.t_dp, 1)} b={e2 ? fmt(e2.t_dp, 1) : undefined} />
+                      </td>
                     </>
                   )}
-                  <td className="mono">{fmt(e.phi, 1)}</td>
+                  <td>
+                    <StackedCell a={fmt(e.phi, 1)} b={e2 ? fmt(e2.phi, 1) : undefined} />
+                  </td>
                   {expanded && (
                     <>
-                      <td className="mono">{fmt(e.d, 1)}</td>
-                      <td className="mono">{fmt(e.I, 1)}</td>
-                      <td className="mono">{fmt(e.rho, 3)}</td>
-                      <td className="mono">{fmt(e.p_v, 0)}</td>
-                      <td className="mono">{fmt(e.p_s, 0)}</td>
+                      <td>
+                        <StackedCell a={fmt(e.d, 1)} b={e2 ? fmt(e2.d, 1) : undefined} />
+                      </td>
+                      <td>
+                        <StackedCell a={fmt(e.I, 1)} b={e2 ? fmt(e2.I, 1) : undefined} />
+                      </td>
+                      <td>
+                        <StackedCell a={fmt(e.rho, 3)} b={e2 ? fmt(e2.rho, 3) : undefined} />
+                      </td>
+                      <td>
+                        <StackedCell a={fmt(e.p_v, 0)} b={e2 ? fmt(e2.p_v, 0) : undefined} />
+                      </td>
+                      <td>
+                        <StackedCell a={fmt(e.p_s, 0)} b={e2 ? fmt(e2.p_s, 0) : undefined} />
+                      </td>
                     </>
                   )}
-                  <td className="mono">{fmt(e.L, 0)}</td>
-                  {expanded && <td className="mono">{fmt(e.G, 0)}</td>}
+                  <td>
+                    <StackedCell a={fmt(e.L, 0)} b={e2 ? fmt(e2.L, 0) : undefined} />
+                  </td>
+                  {expanded && (
+                    <td>
+                      <StackedCell a={fmt(e.G, 0)} b={e2 ? fmt(e2.G, 0) : undefined} />
+                    </td>
+                  )}
 
                   {/* Q, W, epsilon, t_x */}
                   <td
@@ -414,6 +451,14 @@ export const ProcessTable: React.FC<ProcessTableProps> = ({
             <span className="metric-label">Σ Охлаждение:</span>
             <span className="metric-value mono val-cool">{fmt(totalCool, 2)} кВт</span>
           </div>
+          {totalRecup > 0.01 && (
+            <div className="metric-item">
+              <span className="metric-label">Σ Рекуперация:</span>
+              <span className="metric-value mono" style={{ color: 'var(--success)' }}>
+                {fmt(totalRecup, 2)} кВт
+              </span>
+            </div>
+          )}
           <div className="metric-item">
             <span className="metric-label">Σ Увлажнение:</span>
             <span className="metric-value mono">+{fmt(totalHum, 2)} кг/ч</span>

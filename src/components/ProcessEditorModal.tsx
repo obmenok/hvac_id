@@ -11,6 +11,7 @@ import {
   Flame,
   GitMerge,
   Link2,
+  RefreshCw,
   Sliders,
   Snowflake,
   Thermometer,
@@ -57,6 +58,8 @@ function getTypeIcon(type: ProcessType, size = 22) {
       return <Snowflake size={size} />;
     case 'mixing':
       return <GitMerge size={size} />;
+    case 'recuperation':
+      return <RefreshCw size={size} />;
     case 'angular':
       return <Compass size={size} />;
     case 'steam':
@@ -75,6 +78,7 @@ const TYPE_DEFAULT_START: Record<ProcessType, { t: number; phi: number }> = {
   heating: { t: 0, phi: 50 },
   cooling: { t: 25, phi: 60 },
   mixing: { t: -10, phi: 80 },
+  recuperation: { t: -20, phi: 80 },
   angular: { t: 18, phi: 50 },
   steam: { t: 20, phi: 30 },
   adiabatic_humidification: { t: 25, phi: 30 },
@@ -150,13 +154,32 @@ export function createDefaultProcess(
           link: null,
         },
       };
+    case 'recuperation':
+      return {
+        ...base,
+        flow2: {
+          mode: 'rh',
+          t: 22,
+          phi: 40,
+          d: 6.6,
+          I: 38.8,
+          flowMode: 'volumetric',
+          flowValue: defaultStart.flowValue,
+          link: null,
+        },
+        etaTemp: 70,
+        etaMoisture: 0,
+        frostTemp: 0,
+      };
     case 'angular':
       return {
         ...base,
+        angularMode: 'forward',
         heatQ: 5,
         moistureW: 2,
         angularLengthMode: 'none',
-        endTemp: 24,
+        endTemp: Math.round(defaultStart.t + 6),
+        supplyTemp: Math.max(T_MIN_VALID, Math.round(defaultStart.t - 6)),
       };
     case 'steam':
       return {
@@ -197,6 +220,7 @@ interface PointBlockProps {
   point: PointInput;
   onChange: (next: PointInput) => void;
   linkableProcesses: EvaluatedProcess[];
+  hideFlow?: boolean;
 }
 
 const PointBlock: React.FC<PointBlockProps> = ({
@@ -204,6 +228,7 @@ const PointBlock: React.FC<PointBlockProps> = ({
   point,
   onChange,
   linkableProcesses,
+  hideFlow = false,
 }) => {
   const isLinked = Boolean(point.link);
 
@@ -348,26 +373,28 @@ const PointBlock: React.FC<PointBlockProps> = ({
                   </React.Fragment>
                 ))}
               </select>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={point.link!.inheritFlow}
-                  onChange={(e) =>
-                    onChange({
-                      ...point,
-                      link: { ...point.link!, inheritFlow: e.target.checked },
-                    })
-                  }
-                />
-                Наследовать массовый расход воздуха G
-              </label>
+              {!hideFlow && (
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={point.link!.inheritFlow}
+                    onChange={(e) =>
+                      onChange({
+                        ...point,
+                        link: { ...point.link!, inheritFlow: e.target.checked },
+                      })
+                    }
+                  />
+                  Наследовать массовый расход воздуха G
+                </label>
+              )}
             </>
           )}
         </div>
       )}
 
       {/* Air Flow section */}
-      {(!isLinked || !point.link?.inheritFlow) && (
+      {!hideFlow && (!isLinked || !point.link?.inheritFlow) && (
         <div style={{ marginTop: 14 }}>
           <h3 className="section-title">Расход воздуха</h3>
           <div className="mode-tiles">
@@ -508,19 +535,32 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
           <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
             <div className="modal-body">
               <div className="editor-grid">
-                {/* LEFT COLUMN: Start point (or Stream 1 for Mixing) */}
+                {/* LEFT COLUMN: Start point (or Stream 1 / Supply / Room) */}
                 <PointBlock
-                  title={draft.type === 'mixing' ? 'Точка первого потока' : 'Начальная точка'}
+                  title={
+                    draft.type === 'mixing'
+                      ? 'Точка первого потока'
+                      : draft.type === 'recuperation'
+                        ? 'Приточный воздух (наружный)'
+                        : draft.type === 'angular' && draft.angularMode === 'room_airflow'
+                          ? 'Помещение (удаляемый воздух)'
+                          : 'Начальная точка'
+                  }
                   point={draft.start}
                   onChange={(start) => setDraft({ ...draft, start })}
                   linkableProcesses={linkableProcesses}
+                  hideFlow={draft.type === 'angular' && draft.angularMode === 'room_airflow'}
                 />
 
-                {/* RIGHT COLUMN: End point / Stream 2 */}
+                {/* RIGHT COLUMN: End point / Stream 2 / Exhaust */}
                 <div>
-                  {draft.type === 'mixing' && draft.flow2 && (
+                  {(draft.type === 'mixing' || draft.type === 'recuperation') && draft.flow2 && (
                     <PointBlock
-                      title="Точка второго потока"
+                      title={
+                        draft.type === 'recuperation'
+                          ? 'Вытяжной воздух (удаляемый)'
+                          : 'Точка второго потока'
+                      }
                       point={draft.flow2}
                       onChange={(flow2) => setDraft({ ...draft, flow2 })}
                       linkableProcesses={linkableProcesses}
@@ -629,12 +669,39 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
 
                   {draft.type === 'angular' && (
                     <>
-                      <h3 className="section-title">Конечная точка (луч ε)</h3>
+                      <h3 className="section-title">Режим расчёта луча ε</h3>
+                      <div className="mode-tiles">
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.angularMode !== 'room_airflow' ? 'active' : ''}`}
+                          onClick={() => setDraft({ ...draft, angularMode: 'forward' })}
+                        >
+                          <Compass size={16} />
+                          <span>Прямой (по расходу L)</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-tile ${draft.angularMode === 'room_airflow' ? 'active' : ''}`}
+                          onClick={() =>
+                            setDraft({
+                              ...draft,
+                              angularMode: 'room_airflow',
+                              supplyTemp:
+                                draft.supplyTemp ??
+                                Math.max(T_MIN_VALID, Math.round(draft.start.t - 6)),
+                            })
+                          }
+                        >
+                          <Fan size={16} />
+                          <span>Подбор расхода L</span>
+                        </button>
+                      </div>
+
                       <div className="field-row">
                         <label>
                           Выделяемое полное тепло Q, кВт
                           <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)' }}>
-                            Для поглощения — со знаком минус
+                            Для поглощения / теплопотерь — со знаком минус
                           </span>
                         </label>
                         <NumberField
@@ -655,37 +722,57 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                         />
                       </div>
 
-                      <h3 className="section-title" style={{ marginTop: 14 }}>
-                        Изменение длины процесса
-                      </h3>
-                      <div className="mode-tiles">
-                        <button
-                          type="button"
-                          className={`mode-tile ${draft.angularLengthMode === 'temp' ? 'active' : ''}`}
-                          onClick={() => setDraft({ ...draft, angularLengthMode: 'temp' })}
-                        >
-                          <Thermometer size={16} />
-                          <span>По температуре</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={`mode-tile ${draft.angularLengthMode !== 'temp' ? 'active' : ''}`}
-                          onClick={() => setDraft({ ...draft, angularLengthMode: 'none' })}
-                        >
-                          <X size={16} />
-                          <span>Нет</span>
-                        </button>
-                      </div>
-                      {draft.angularLengthMode === 'temp' && (
-                        <div className="field-row">
-                          <label>Целевая температура t, °C</label>
+                      {draft.angularMode === 'room_airflow' ? (
+                        <div className="field-row" style={{ marginTop: 12 }}>
+                          <label>
+                            Температура притока t прит., °C
+                            <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)' }}>
+                              Перепад Δt = t пом. − t прит. ={' '}
+                              {fmt(draft.start.t - (draft.supplyTemp ?? draft.start.t - 6), 1)} K
+                            </span>
+                          </label>
                           <NumberField
                             min={T_MIN_VALID}
                             max={T_MAX_VALID}
-                            value={draft.endTemp ?? 24}
-                            onChange={(endTemp) => setDraft({ ...draft, endTemp })}
+                            value={draft.supplyTemp ?? Math.round(draft.start.t - 6)}
+                            onChange={(supplyTemp) => setDraft({ ...draft, supplyTemp })}
                           />
                         </div>
+                      ) : (
+                        <>
+                          <h3 className="section-title" style={{ marginTop: 14 }}>
+                            Изменение длины процесса
+                          </h3>
+                          <div className="mode-tiles">
+                            <button
+                              type="button"
+                              className={`mode-tile ${draft.angularLengthMode === 'temp' ? 'active' : ''}`}
+                              onClick={() => setDraft({ ...draft, angularLengthMode: 'temp' })}
+                            >
+                              <Thermometer size={16} />
+                              <span>По температуре</span>
+                            </button>
+                            <button
+                              type="button"
+                              className={`mode-tile ${draft.angularLengthMode !== 'temp' ? 'active' : ''}`}
+                              onClick={() => setDraft({ ...draft, angularLengthMode: 'none' })}
+                            >
+                              <X size={16} />
+                              <span>Нет</span>
+                            </button>
+                          </div>
+                          {draft.angularLengthMode === 'temp' && (
+                            <div className="field-row">
+                              <label>Целевая температура t, °C</label>
+                              <NumberField
+                                min={T_MIN_VALID}
+                                max={T_MAX_VALID}
+                                value={draft.endTemp ?? 24}
+                                onChange={(endTemp) => setDraft({ ...draft, endTemp })}
+                              />
+                            </div>
+                          )}
+                        </>
                       )}
                     </>
                   )}
@@ -1002,36 +1089,162 @@ export const ProcessEditorModal: React.FC<ProcessEditorModalProps> = ({
                 </div>
               </div>
 
+              {/* Recuperator effectiveness parameters */}
+              {draft.type === 'recuperation' && (
+                <div
+                  style={{
+                    marginTop: 14,
+                    padding: '12px 14px',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                    background: 'var(--surface-subtle)',
+                  }}
+                >
+                  <h3 className="section-title" style={{ marginBottom: 8 }}>
+                    Параметры рекуператора
+                  </h3>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+                    {[
+                      { label: 'Пластинчатый (65% / 0%)', et: 65, ed: 0, tf: 0 },
+                      { label: 'Роторный конд. (78% / 0%)', et: 78, ed: 0, tf: -3 },
+                      { label: 'Роторный энтальп. (80% / 65%)', et: 80, ed: 65, tf: -3 },
+                      { label: 'Гликолевый (55% / 0%)', et: 55, ed: 0, tf: 0 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          setDraft({
+                            ...draft,
+                            etaTemp: preset.et,
+                            etaMoisture: preset.ed,
+                            frostTemp: preset.tf,
+                          })
+                        }
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
+                    <div className="field-row" style={{ marginBottom: 0 }}>
+                      <label>КПД по темп. ηt, %</label>
+                      <NumberField
+                        min={0}
+                        max={100}
+                        style={{ width: 76 }}
+                        value={draft.etaTemp ?? 70}
+                        onChange={(etaTemp) => setDraft({ ...draft, etaTemp })}
+                      />
+                    </div>
+                    <div className="field-row" style={{ marginBottom: 0 }}>
+                      <label>КПД по влаге ηd, %</label>
+                      <NumberField
+                        min={0}
+                        max={100}
+                        style={{ width: 76 }}
+                        value={draft.etaMoisture ?? 0}
+                        onChange={(etaMoisture) => setDraft({ ...draft, etaMoisture })}
+                      />
+                    </div>
+                    <div className="field-row" style={{ marginBottom: 0 }}>
+                      <label>Порог обмерз. tобм, °C</label>
+                      <NumberField
+                        min={-20}
+                        max={10}
+                        style={{ width: 76 }}
+                        value={draft.frostTemp ?? 0}
+                        onChange={(frostTemp) => setDraft({ ...draft, frostTemp })}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Live Calculation Preview */}
               {preview && (
                 <div className="preview-strip">
                   <strong style={{ color: 'var(--primary)' }}>Предварительный расчёт:</strong>
-                  <span className="mono">
-                    t₂ = <strong>{fmt(preview.endState.t, 1)} °C</strong>
-                  </span>
-                  <span className="mono">
-                    φ₂ = <strong>{fmt(preview.endState.phi, 1)} %</strong>
-                  </span>
-                  <span className="mono">
-                    d₂ = <strong>{fmt(preview.endState.d, 1)} г/кг</strong>
-                  </span>
-                  <span className="mono">
-                    I₂ = <strong>{fmt(preview.endState.I, 1)} кДж/кг</strong>
-                  </span>
-                  {preview.Q !== null && (
-                    <span className="mono">
-                      Q = <strong>{fmt(preview.Q, 2)} кВт</strong>
-                    </span>
-                  )}
-                  {preview.SHR !== null && preview.SHR !== undefined && draft.type === 'cooling' && (
-                    <span className="mono" title="Доля явного тепла (Sensible Heat Ratio)">
-                      SHR = <strong>{fmt(preview.SHR, 2)}</strong>
-                    </span>
-                  )}
-                  {preview.W !== null && (
-                    <span className="mono">
-                      W = <strong>{fmt(preview.W, 2)} кг/ч</strong>
-                    </span>
+                  {draft.type === 'angular' && draft.angularMode === 'room_airflow' ? (
+                    <>
+                      <span className="mono">
+                        L прит. = <strong>{fmt(preview.startState.L, 0)} м³/ч</strong>
+                      </span>
+                      <span className="mono">
+                        G сух. = <strong>{fmt(preview.startState.G, 0)} кг/ч</strong>
+                      </span>
+                      <span className="mono">
+                        φ прит. = <strong>{fmt(preview.startState.phi, 1)} %</strong>
+                      </span>
+                      <span className="mono">
+                        d прит. = <strong>{fmt(preview.startState.d, 1)} г/кг</strong>
+                      </span>
+                      {preview.epsilon !== null && (
+                        <span className="mono">
+                          ε = <strong>{fmt(preview.epsilon, 0)} кДж/кг</strong>
+                        </span>
+                      )}
+                    </>
+                  ) : draft.type === 'recuperation' ? (
+                    <>
+                      <span className="mono">
+                        Приток вых.: <strong>{fmt(preview.endState.t, 1)} °C</strong>,{' '}
+                        {fmt(preview.endState.phi, 1)} %
+                      </span>
+                      {preview.exhaustEndState && (
+                        <span className="mono">
+                          Вытяжка вых.: <strong>{fmt(preview.exhaustEndState.t, 1)} °C</strong>,{' '}
+                          {fmt(preview.exhaustEndState.phi, 1)} %
+                        </span>
+                      )}
+                      {preview.Q !== null && (
+                        <span className="mono">
+                          Q рек. = <strong>{fmt(preview.Q, 2)} кВт</strong>
+                        </span>
+                      )}
+                      {preview.frostRisk === 'freeze' && (
+                        <span className="zone-badge warn">Обмерзание!</span>
+                      )}
+                      {preview.frostRisk === 'wall' && (
+                        <span className="zone-badge warn">Риск льда в холодном углу</span>
+                      )}
+                      {preview.frostRisk === 'none' && (
+                        <span className="zone-badge ok">Без обмерзания</span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <span className="mono">
+                        t₂ = <strong>{fmt(preview.endState.t, 1)} °C</strong>
+                      </span>
+                      <span className="mono">
+                        φ₂ = <strong>{fmt(preview.endState.phi, 1)} %</strong>
+                      </span>
+                      <span className="mono">
+                        d₂ = <strong>{fmt(preview.endState.d, 1)} г/кг</strong>
+                      </span>
+                      <span className="mono">
+                        I₂ = <strong>{fmt(preview.endState.I, 1)} кДж/кг</strong>
+                      </span>
+                      {preview.Q !== null && (
+                        <span className="mono">
+                          Q = <strong>{fmt(preview.Q, 2)} кВт</strong>
+                        </span>
+                      )}
+                      {preview.SHR !== null &&
+                        preview.SHR !== undefined &&
+                        draft.type === 'cooling' && (
+                          <span className="mono" title="Доля явного тепла (Sensible Heat Ratio)">
+                            SHR = <strong>{fmt(preview.SHR, 2)}</strong>
+                          </span>
+                        )}
+                      {preview.W !== null && (
+                        <span className="mono">
+                          W = <strong>{fmt(preview.W, 2)} кг/ч</strong>
+                        </span>
+                      )}
+                    </>
                   )}
                 </div>
               )}

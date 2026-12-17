@@ -99,13 +99,18 @@ export function evaluateProcesses(
     const startRes = resolveRawPoint(cfg.start, settings, evaluatedMap);
     if (startRes.warning) warnings.push(startRes.warning);
 
-    const startState = startRes.state;
-    const startNum = startRes.linkedPointNum ?? nextPointNum++;
-    const G = startState.G;
+    let startState = startRes.state;
+    let startNum = startRes.linkedPointNum ?? nextPointNum++;
+    let G = startState.G;
 
     let endState: AirState = { ...startState };
+    let endNum = -1;
     let flow2State: AirState | undefined;
     let flow2Num: number | undefined;
+    let exhaustEndState: AirState | undefined;
+    let exhaustEndNum: number | undefined;
+    let exhaustCondensateW: number | null = null;
+    let frostRisk: 'none' | 'wall' | 'freeze' | undefined;
     let Q: number | null = null;
     let Q_sens: number | null = null;
     let SHR: number | null = null;
@@ -265,9 +270,145 @@ export function evaluateProcesses(
           break;
         }
 
+        case 'recuperation': {
+          const f2Input = cfg.flow2 ?? {
+            mode: 'rh',
+            t: 22,
+            phi: 40,
+            d: 6.6,
+            I: 38.8,
+            flowMode: 'volumetric',
+            flowValue: startState.L,
+          };
+          const f2Res = resolveRawPoint(f2Input, settings, evaluatedMap);
+          if (f2Res.warning) warnings.push(f2Res.warning);
+          flow2State = f2Res.state;
+          flow2Num = f2Res.linkedPointNum ?? nextPointNum++;
+
+          const etaT = Math.min(1, Math.max(0, (cfg.etaTemp ?? 70) / 100));
+          const etaD = Math.min(1, Math.max(0, (cfg.etaMoisture ?? 0) / 100));
+          const tFrost = cfg.frostTemp ?? 0;
+
+          const gSup = startState.G;
+          const gExh = flow2State.G;
+          const gMin = Math.min(gSup, gExh);
+
+          // EN 308 / ASHRAE 84: effectiveness referenced to minimum capacity stream G_min
+          const tSupOut = startState.t + etaT * (gMin / gSup) * (flow2State.t - startState.t);
+          const dSupOut = startState.d + etaD * (gMin / gSup) * (flow2State.d - startState.d);
+          endState = buildStateFromTD(tSupOut, dSupOut, settings, 'mass', gSup);
+          if (endState.saturated) {
+            warnings.push('Приточный воздух на выходе из рекуператора достиг насыщения (φ = 100 %).');
+          }
+
+          Q = (gSup * (endState.I - startState.I)) / 3600;
+          const wSup = (gSup * (endState.d - startState.d)) / 1000;
+          W = Math.abs(wSup) > 1e-4 ? wSup : null;
+          if (Math.abs(wSup) > 1e-4) {
+            epsilon = (3600 * Q) / wSup;
+          }
+
+          // Exhaust outlet from strict enthalpy & moisture conservation
+          const iExhOut = flow2State.I - (gSup / gExh) * (endState.I - startState.I);
+          const dExhTry = flow2State.d - (gSup / gExh) * (endState.d - startState.d);
+          const tExhTry = tempFromID(iExhOut, Math.max(0, dExhTry), settings.cpDry);
+          const dSatExhTry = saturationHumidityRatio(tExhTry, settings.pressure);
+
+          if (dExhTry > dSatExhTry + 1e-4) {
+            const tSat = saturationTempFromEnthalpy(iExhOut, settings);
+            const dSat = saturationHumidityRatio(tSat, settings.pressure);
+            exhaustEndState = buildStateFromTD(tSat, dSat, settings, 'mass', gExh);
+            exhaustCondensateW = Math.max(0, (gExh * (dExhTry - exhaustEndState.d)) / 1000);
+          } else {
+            exhaustEndState = buildStateFromTD(tExhTry, Math.max(0, dExhTry), settings, 'mass', gExh);
+            exhaustCondensateW = 0;
+          }
+
+          // Frost / icing risk diagnostics on exhaust side
+          const condensing = exhaustCondensateW > 1e-3 || exhaustEndState.phi >= 99.5;
+          const tWall = 0.5 * (startState.t + exhaustEndState.t);
+          if (exhaustEndState.t <= tFrost && (condensing || flow2State.t_dp > tFrost)) {
+            frostRisk = 'freeze';
+            warnings.push(
+              `Риск обмерзания рекуператора: вытяжка на выходе t₄ = ${exhaustEndState.t.toFixed(1)} °C ≤ ${tFrost.toFixed(1)} °C с конденсацией влаги (${exhaustCondensateW.toFixed(2)} кг/ч) — требуется преднагрев или байпас.`
+            );
+          } else if (condensing && tWall < tFrost) {
+            frostRisk = 'wall';
+            warnings.push(
+              `Локальное обмерзание в холодном углу: на вытяжке конденсат ${exhaustCondensateW.toFixed(2)} кг/ч (t₄ = ${exhaustEndState.t.toFixed(1)} °C), оценка температуры стенки ≈ ${tWall.toFixed(1)} °C < ${tFrost.toFixed(1)} °C.`
+            );
+          } else if (exhaustCondensateW > 1e-3) {
+            frostRisk = 'none';
+            warnings.push(
+              `Конденсация на стороне вытяжки: ${exhaustCondensateW.toFixed(2)} кг/ч (требуется отвод дренажа).`
+            );
+          } else {
+            frostRisk = 'none';
+          }
+          break;
+        }
+
         case 'angular': {
           const qIn = cfg.heatQ ?? 5;
           const wIn = cfg.moistureW ?? 2;
+          const angMode = cfg.angularMode ?? 'forward';
+
+          if (angMode === 'room_airflow') {
+            // Inverse problem: cfg.start holds the ROOM state (end of room process);
+            // compute required dry-air mass flow G_req and SUPPLY state (start of room process)
+            // for given Q (kW), W (kg/h), and supply temperature t_s (°C).
+            const roomRaw = startState;
+            const tSup = cfg.supplyTemp ?? roomRaw.t - 6;
+            const iAtSupWithRoomD = enthalpyFromTD(tSup, roomRaw.d, settings.cpDry);
+            const denom = roomRaw.I - iAtSupWithRoomD; // (cp + cv*d_r)*(t_r - t_s)
+            const qSensKjH = 3600 * qIn - (R_0 + CP_VAP * tSup) * wIn;
+
+            let gReq = 0;
+            if (Math.abs(denom) < 1e-6) {
+              warnings.push(
+                'Температура притока совпадает с температурой помещения (Δt = 0) — невозможно определить расход воздуха.'
+              );
+              gReq = roomRaw.G;
+            } else {
+              gReq = qSensKjH / denom;
+              if (gReq <= 0) {
+                warnings.push(
+                  `При заданных Q = ${qIn} кВт, W = ${wIn} кг/ч и t прит. = ${tSup.toFixed(1)} °C ассимиляция невозможна (знак Δt противоречит знаку явного тепла Q_явн = ${(qSensKjH / 3600).toFixed(2)} кВт).`
+                );
+                gReq = Math.max(100, Math.abs(gReq));
+              }
+            }
+
+            G = gReq;
+            const dSupRaw = roomRaw.d - (1000 * wIn) / G;
+            let dSup = dSupRaw;
+            if (dSup < 0) {
+              warnings.push(
+                'Расчётное влагосодержание притока ниже 0 г/кг — увеличьте расход (уменьшите |Δt|) или снизьте влаговыделения.'
+              );
+              dSup = 0;
+            }
+            const supState = buildStateFromTD(tSup, dSup, settings, 'mass', G);
+            if (supState.saturated) {
+              warnings.push(
+                'Точка притока выходит за кривую насыщения φ = 100 % — требуется меньший перепад Δt или осушение.'
+              );
+            }
+            const roomWithFlow = buildStateFromTD(roomRaw.t, roomRaw.d, settings, 'mass', G);
+
+            // Air moves from Supply (start) -> Room (end)
+            const roomNum = startNum;
+            startState = supState;
+            endState = roomWithFlow;
+            startNum = nextPointNum++;
+            endNum = roomNum;
+
+            Q = (G * (endState.I - startState.I)) / 3600;
+            W = (G * (endState.d - startState.d)) / 1000;
+            epsilon = Math.abs(wIn) > 1e-6 ? (3600 * qIn) / wIn : null;
+            break;
+          }
+
           const lenMode = cfg.angularLengthMode ?? 'none';
 
           let qEff = qIn;
@@ -494,7 +635,7 @@ export function evaluateProcesses(
       error = e instanceof Error ? e.message : 'Ошибка расчёта процесса';
     }
 
-    if (startState.clamped || endState.clamped || flow2State?.clamped) {
+    if (startState.clamped || endState.clamped || flow2State?.clamped || exhaustEndState?.clamped) {
       warnings.push(
         `Температура вне допустимого диапазона ${T_MIN_VALID}…${T_MAX_VALID} °C — значение ограничено.`
       );
@@ -504,10 +645,11 @@ export function evaluateProcesses(
     if (Q !== null && Math.abs(Q) > 1e-5) {
       const dRefKg = Math.min(startState.d, endState.d) / 1000;
       Q_sens = (G * (settings.cpDry + CP_VAP * dRefKg) * (endState.t - startState.t)) / 3600;
-      // SHR is physically meaningful for cooling, heating, angular, and custom processes
+      // SHR is physically meaningful for cooling, heating, recuperation, angular, and custom processes
       if (
         cfg.type === 'cooling' ||
         cfg.type === 'heating' ||
+        cfg.type === 'recuperation' ||
         cfg.type === 'angular' ||
         cfg.type === 'custom'
       ) {
@@ -516,19 +658,28 @@ export function evaluateProcesses(
       }
     }
 
-    const endNum = nextPointNum++;
+    if (endNum === -1) {
+      endNum = nextPointNum++;
+    }
+    if (exhaustEndState) {
+      exhaustEndNum = nextPointNum++;
+    }
     const evaluated: EvaluatedProcess = {
       config: cfg,
       startNum,
       flow2Num,
       endNum,
+      exhaustEndNum,
       startState,
       flow2State,
       endState,
+      exhaustEndState,
       Q,
       Q_sens,
       SHR,
       W,
+      exhaustCondensateW,
+      frostRisk,
       epsilon,
       coilTemp,
       error,

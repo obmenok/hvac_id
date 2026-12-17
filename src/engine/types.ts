@@ -2,6 +2,7 @@ export type ProcessType =
   | 'heating'
   | 'cooling'
   | 'mixing'
+  | 'recuperation'
   | 'angular'
   | 'steam'
   | 'adiabatic_humidification'
@@ -56,9 +57,16 @@ export interface ProcessConfig {
   coilTemp?: number; // t_x, °C
 
   // Angular coefficient
+  angularMode?: 'forward' | 'room_airflow'; // 'forward' (start+L -> end) | 'room_airflow' (room+Q+W+t_sup -> supply & L)
   heatQ?: number; // кВт
   moistureW?: number; // кг/ч
   angularLengthMode?: 'none' | 'temp';
+  supplyTemp?: number; // °C (for room_airflow mode)
+
+  // Recuperation (heat & moisture recovery)
+  etaTemp?: number;    // %, temperature effectiveness (0..100)
+  etaMoisture?: number; // %, moisture effectiveness (0..100; 0 for plate/glycol, >0 for enthalpy rotor)
+  frostTemp?: number;  // °C, frost threshold on exhaust outlet (default 0)
 
   // Steam / Adiabatic humidification / Adiabatic dehumidification
   steamEndMode?: 'rh' | 'd' | 'W';
@@ -95,13 +103,17 @@ export interface EvaluatedProcess {
   startNum: number;
   flow2Num?: number;
   endNum: number;
+  exhaustEndNum?: number;
   startState: AirState;
   flow2State?: AirState;
   endState: AirState;
+  exhaustEndState?: AirState;
   Q: number | null;       // kW (total heat)
   Q_sens?: number | null; // kW (sensible heat)
   SHR?: number | null;    // Sensible Heat Ratio (Q_sens / Q)
   W: number | null;       // kg/h
+  exhaustCondensateW?: number | null; // kg/h condensate on exhaust side of recuperator
+  frostRisk?: 'none' | 'wall' | 'freeze';
   epsilon: number | null; // kJ/kg
   coilTemp?: number;      // °C
   error?: string;
@@ -183,6 +195,13 @@ export const PROCESS_META: Record<
     shortLabel: 'Смешение',
     defaultColor: '#8e24aa',
     description: 'Адиабатное смешение двух потоков воздуха по балансу массы, влаги и энтальпии.',
+  },
+  recuperation: {
+    label: 'Рекуперация',
+    shortLabel: 'Рекуп.',
+    defaultColor: '#0d9488',
+    description:
+      'Утилизация тепла и влаги между притоком и вытяжкой (η_t, η_d) с расчётом экономии Q и проверкой на обмерзание.',
   },
   angular: {
     label: 'Угловой коэффициент',

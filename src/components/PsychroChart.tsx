@@ -502,7 +502,12 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
     let minT = Infinity;
     let maxT = -Infinity;
     for (const r of visible) {
-      const pts = [r.startState, r.endState, ...(r.flow2State ? [r.flow2State] : [])];
+      const pts = [
+        r.startState,
+        r.endState,
+        ...(r.flow2State ? [r.flow2State] : []),
+        ...(r.exhaustEndState ? [r.exhaustEndState] : []),
+      ];
       for (const p of pts) {
         minD = Math.min(minD, p.d);
         maxD = Math.max(maxD, p.d);
@@ -934,6 +939,9 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                   const pf2 = r.flow2State
                     ? coords.toPoint(r.flow2State.t, r.flow2State.d)
                     : null;
+                  const pe2 = r.exhaustEndState
+                    ? coords.toPoint(r.exhaustEndState.t, r.exhaustEndState.d)
+                    : null;
                   const color = r.config.color;
 
                   return (
@@ -968,14 +976,21 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                           <line
                             x1={pf2.x}
                             y1={pf2.y}
-                            x2={p2.x}
-                            y2={p2.y}
+                            x2={pe2 ? pe2.x : p2.x}
+                            y2={pe2 ? pe2.y : p2.y}
                             stroke={color}
-                            strokeWidth={strokeW}
+                            strokeWidth={pe2 ? strokeW * 0.85 : strokeW}
                             strokeDasharray="6,3"
                             strokeLinecap="round"
+                            opacity={pe2 ? 0.85 : 1}
                           />
-                          {renderArrowHead(pf2.x, pf2.y, p2.x, p2.y, color)}
+                          {renderArrowHead(
+                            pf2.x,
+                            pf2.y,
+                            pe2 ? pe2.x : p2.x,
+                            pe2 ? pe2.y : p2.y,
+                            color
+                          )}
                           <circle
                             cx={pf2.x}
                             cy={pf2.y}
@@ -1008,6 +1023,43 @@ export const PsychroChart: React.FC<PsychroChartProps> = ({
                                 {r.flow2Num}
                               </text>
                             </g>
+                          )}
+                          {pe2 && (
+                            <>
+                              <circle
+                                cx={pe2.x}
+                                cy={pe2.y}
+                                r={isHi ? 6 : 4.5}
+                                fill={color}
+                                stroke={pal.bg}
+                                strokeWidth={1.6}
+                                opacity={0.85}
+                              />
+                              {settings.showPointNumbers && r.exhaustEndNum !== undefined && (
+                                <g transform={`translate(${pe2.x + 12}, ${pe2.y + 12})`}>
+                                  <rect
+                                    x={-9}
+                                    y={-9}
+                                    width={18}
+                                    height={16}
+                                    rx={4}
+                                    fill={color}
+                                    opacity={0.85}
+                                  />
+                                  <text
+                                    x={0}
+                                    y={2.5}
+                                    fontSize={10}
+                                    fontWeight={700}
+                                    fill="#ffffff"
+                                    textAnchor="middle"
+                                    fontFamily="JetBrains Mono, monospace"
+                                  >
+                                    {r.exhaustEndNum}
+                                  </text>
+                                </g>
+                              )}
+                            </>
                           )}
                         </>
                       )}

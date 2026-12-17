@@ -441,3 +441,103 @@ describe('Цепочки процессов, режим по мощности, �
     expect(Math.abs(withCond.Q!)).toBeLessThan(Math.abs(base.Q!));
   });
 });
+
+describe('Подбор расхода по лучу процесса ε (обратная задача помещения)', () => {
+  it('точно вычисляет расход L и точку притока для заданных Q, W и t_прит', () => {
+    const p = proc(
+      {
+        type: 'angular',
+        angularMode: 'room_airflow',
+        heatQ: 8,
+        moistureW: 2.5,
+        supplyTemp: 18,
+      },
+      24,
+      50
+    );
+    const [r] = evaluateProcesses([p], S);
+    expect(r.warnings).toHaveLength(0);
+    // startState = приток, endState = помещение
+    expect(r.startState.t).toBeCloseTo(18, 4);
+    expect(r.endState.t).toBeCloseTo(24, 4);
+    expect(r.endState.phi).toBeCloseTo(50, 1);
+    expect(r.Q!).toBeCloseTo(8, 3);
+    expect(r.W!).toBeCloseTo(2.5, 3);
+    expect(r.epsilon!).toBeCloseTo((3600 * 8) / 2.5, 1);
+    expect(r.startState.L).toBeGreaterThan(2500);
+    expect(r.startState.L).toBeLessThan(3500);
+  });
+
+  it('предупреждает, если знак Δt противоречит знаку явных тепловыделений', () => {
+    const p = proc(
+      {
+        type: 'angular',
+        angularMode: 'room_airflow',
+        heatQ: 8,
+        moistureW: 0,
+        supplyTemp: 28, // горячее помещения при теплоизбытках!
+      },
+      24,
+      50
+    );
+    const [r] = evaluateProcesses([p], S);
+    expect(r.warnings.some((w) => w.includes('ассимиляция невозможна'))).toBe(true);
+  });
+});
+
+describe('Рекуперация тепла и влаги', () => {
+  it('пластинчатый рекуператор на морозе: баланс энтальпии и предупреждение об обмерзании', () => {
+    const p: ProcessConfig = {
+      id: 'rec-plate',
+      type: 'recuperation',
+      name: 'Пластинчатый',
+      color: '#0d9488',
+      visible: true,
+      start: { mode: 'rh', t: -20, phi: 80, d: 0.5, I: -19, flowMode: 'volumetric', flowValue: 2000 },
+      flow2: { mode: 'rh', t: 22, phi: 40, d: 6.6, I: 38.8, flowMode: 'volumetric', flowValue: 2000 },
+      etaTemp: 70,
+      etaMoisture: 0,
+      frostTemp: 0,
+    };
+    const [r] = evaluateProcesses([p], S);
+    expect(r.exhaustEndState).toBeDefined();
+    // Энергобаланс между притоком и вытяжкой: G_sup·ΔI_sup = G_exh·ΔI_exh
+    const qSup = r.startState.G * (r.endState.I - r.startState.I);
+    const qExh = r.flow2State!.G * (r.flow2State!.I - r.exhaustEndState!.I);
+    expect(qSup).toBeCloseTo(qExh, 1);
+    expect(r.Q!).toBeGreaterThan(15);
+    expect(r.W).toBeNull();
+    // На −20 °C пластинчатый рекуператор должен уходить в обмерзание
+    expect(r.frostRisk).toBe('freeze');
+    expect(r.warnings.some((w) => w.includes('обмерзан'))).toBe(true);
+  });
+
+  it('энтальпийный роторный рекуператор переносит тепло и влагу с сохранением баланса', () => {
+    const p: ProcessConfig = {
+      id: 'rec-rotor',
+      type: 'recuperation',
+      name: 'Роторный энтальпийный',
+      color: '#0d9488',
+      visible: true,
+      start: { mode: 'rh', t: -10, phi: 80, d: 1.3, I: -6.9, flowMode: 'mass', flowValue: 2500 },
+      flow2: { mode: 'rh', t: 22, phi: 45, d: 7.4, I: 41, flowMode: 'mass', flowValue: 2500 },
+      etaTemp: 80,
+      etaMoisture: 65,
+      frostTemp: -3,
+    };
+    const [r] = evaluateProcesses([p], S);
+    expect(r.endState.t).toBeCloseTo(-10 + 0.8 * (22 - -10), 2);
+    expect(r.endState.d).toBeGreaterThan(r.startState.d + 3);
+    expect(r.W!).toBeGreaterThan(8);
+    // Баланс энтальпии и влаги (с учётом конденсата на вытяжке)
+    const qSup = r.startState.G * (r.endState.I - r.startState.I);
+    const qExh = r.flow2State!.G * (r.flow2State!.I - r.exhaustEndState!.I);
+    expect(qSup).toBeCloseTo(qExh, 1);
+    const wBalance =
+      (r.startState.G * (r.endState.d - r.startState.d) +
+        r.flow2State!.G * (r.exhaustEndState!.d - r.flow2State!.d)) /
+        1000 +
+      (r.exhaustCondensateW ?? 0);
+    expect(wBalance).toBeCloseTo(0, 4);
+  });
+});
